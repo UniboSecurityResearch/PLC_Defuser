@@ -115,7 +115,6 @@ FUNCTION_BLOCK DIV_0
     OUT : REAL;
   END_VAR
   VAR
-    i : INT;
     mytimer : TON;
   END_VAR
 
@@ -124,6 +123,7 @@ FUNCTION_BLOCK DIV_0
 
   IF mytimer.Q = TRUE THEN
       OUT:= 0.0;
+  END_IF;
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK pressure_control

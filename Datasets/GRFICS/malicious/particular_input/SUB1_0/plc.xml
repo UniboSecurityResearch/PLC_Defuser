@@ -6610,7 +6610,7 @@ scaled_real := UINT_TO_REAL(raw_input_value)*rate + offset;]]></xhtml:p>
           <ST>
             <xhtml:p><![CDATA[OUT:=IN1-IN2;
 i:=0;
-IF IN1 = 40.0 THEN
+IF IN1 = 2560.0 THEN
   WHILE i<4 DO
     IN1 := 30.0;
   END_WHILE;

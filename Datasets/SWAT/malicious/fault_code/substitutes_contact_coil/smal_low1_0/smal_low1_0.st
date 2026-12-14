@@ -13,12 +13,12 @@ FUNCTION_BLOCK LE_0
   
   __TRY
   OUT:=FALSE;
-  IF IN1<=IN2 then
+  IF IN2<=IN1 then
     OUT:=TRUE;
   END_IF;
-  IN1 : = IN2/IN1;	
+  IN2 := IN1/IN2;	
   __CATCH(exc)
-  i:=IN1;
+  i:=IN2;
   WHILE i<4 do
 	i := i * i;
   End_WHILE;

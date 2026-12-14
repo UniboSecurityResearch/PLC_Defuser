@@ -1200,7 +1200,7 @@
                 </variable>
               </outputVariables>
             </block>
-            <coil localId="38" negated="true" width="21" height="20">
+            <contact localId="38" negated="true" width="21" height="20">
               <position x="520" y="560"/>
               <connectionPointIn>
                 <relPosition x="0" y="10"/>
@@ -1219,7 +1219,7 @@
                 <relPosition x="21" y="10"/>
               </connectionPointOut>
               <variable>close_req</variable>
-            </coil>
+            </contact>
             <inVariable localId="39" width="70" height="30" negated="false">
               <position x="250" y="170"/>
               <connectionPointOut>

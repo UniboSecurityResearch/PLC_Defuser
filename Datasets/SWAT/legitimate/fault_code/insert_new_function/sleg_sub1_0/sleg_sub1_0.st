@@ -62,7 +62,7 @@ FUNCTION_BLOCK SUB_0
   __TRY
   real_value := IN1 - 5;
   __CATCH(exc)
-  real_value:= 0;
+  real_value:= 6;
   __ENDTRY;
 END_FUNCTION_BLOCK
 

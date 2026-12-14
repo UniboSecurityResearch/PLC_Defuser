@@ -1,3 +1,12 @@
+# PLC-Defuser: the Intrepid model checker is included (libs/linux/_api.so, intrepyd/).
+# Z3: alternative back end (--backend z3), also used by the tests
+z3-solver>=4.12
+# optional: export of the CFG to Neo4j (plc_defuser cfg --neo4j)
+# neo4j>=5.0
+# tests
+pytest
+
+# original Intrepid examples (legitimate/, malicious/, utils/)
 numpy==1.24.0
 pandas==2.0.0
 antlr4-python3-runtime==4.9.1

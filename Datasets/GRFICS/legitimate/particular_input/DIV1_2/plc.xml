@@ -38,13 +38,6 @@
               </type>
             </variable>
           </outputVars>
-          <localVars>
-            <variable name="i">
-              <type>
-                <INT/>
-              </type>
-            </variable>
-          </localVars>
         </interface>
         <body>
           <ST>

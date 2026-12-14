@@ -98,7 +98,7 @@ PROGRAM PLC2
     handler_pumps0 : handler_pumps;
   END_VAR
 
-  handler_pumps0(EN := TRUE, IN1 := level, IN2 := low_2, IN3 := high_2);
+  handler_pumps0(EN := TRUE, IN1 := low_2, IN2 := level, IN3 := high_2);
   open_req := handler_pumps0.OUT1;
   close_req := handler_pumps0.OUT2;
   request := NOT(close_req) AND (open_req OR request);

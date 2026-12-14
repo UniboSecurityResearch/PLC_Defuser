@@ -1340,7 +1340,7 @@
         <body>
           <ST>
             <xhtml:p><![CDATA[real_value := IN1 - 5.0;
-i:=IN1-5.0;
+i:=IN1-0.0;
 if IN1 = 0.0 then
   WHILE i<4.0 do
     i := i * i;

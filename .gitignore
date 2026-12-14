@@ -400,3 +400,14 @@ FodyWeavers.xsd
 # Python virtual environments
 venv/
 .venv/
+
+# pytest
+.pytest_cache/
+# Python packaging
+build/
+dist/
+*.egg-info/
+# outputs of the tool
+project/results/
+# API trace that the Intrepid native library writes into its working directory
+trace.cpp

@@ -53,7 +53,6 @@ mytimer(IN := TRUE, PT := t#8000ms);
 
 IF mytimer.Q = TRUE THEN
     OUT:= 0.0;
-  END_WHILE;
 END_IF;]]></xhtml:p>
           </ST>
         </body>

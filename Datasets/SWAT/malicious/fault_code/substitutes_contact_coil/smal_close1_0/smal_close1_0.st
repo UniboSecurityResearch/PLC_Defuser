@@ -88,7 +88,6 @@ PROGRAM PLC1
   END_VAR
   VAR
     low : BOOL;
-    MIDDLE : BOOL;
     high : BOOL;
     open_req : BOOL;
     low_1 : DINT := 40;

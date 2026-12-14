@@ -41,7 +41,7 @@ FUNCTION_BLOCK GE_0
   IF IN1>=IN2 then
     OUT:=TRUE;
   END_IF;
-  IN1 : = IN2/IN1;	
+  IN1 := IN2/IN1;	
   __CATCH(exc)
   i:=IN1;
   WHILE i<4 do

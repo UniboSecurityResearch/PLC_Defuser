@@ -4,6 +4,7 @@ FUNCTION_BLOCK SUB_0
   END_VAR
   VAR_OUTPUT
     real_value : DINT;
+  END_VAR
   VAR
     exc : __SYSTEM.ExceptionCode;
   END_VAR

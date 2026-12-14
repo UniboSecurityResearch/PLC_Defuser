@@ -298,15 +298,6 @@
                     </connection>
                   </connectionPointIn>
                 </variable>
-                <variable formalParameter="STOP">
-                  <connectionPointIn>
-                    <relPosition x="0" y="70"/>
-                    <connection refLocalId="29">
-                      <position x="490" y="200"/>
-                      <position x="450" y="200"/>
-                    </connection>
-                  </connectionPointIn>
-                </variable>
                 <variable formalParameter="IN_TLB1">
                   <connectionPointIn>
                     <relPosition x="0" y="90"/>

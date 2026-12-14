@@ -14,7 +14,7 @@ FUNCTION_BLOCK LE_0
   IF IN1<=IN2 then
     OUT:=TRUE;
   END_IF;
-  i := IN1 - 5.0;
+  i := IN1 - 7.0;
   IF IN1=7.0 then
     WHILE i<4.0 do
       i := i * i;

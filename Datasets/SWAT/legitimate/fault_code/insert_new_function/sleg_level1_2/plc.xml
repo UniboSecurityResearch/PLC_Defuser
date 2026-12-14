@@ -1339,11 +1339,6 @@
             </variable>
           </outputVars>
           <localVars>
-            <variable name="i">
-              <type>
-                <INT/>
-              </type>
-            </variable>
 		    <variable name="exc">
               <type>
                 <derived name="__SYSTEM.ExceptionCode" />

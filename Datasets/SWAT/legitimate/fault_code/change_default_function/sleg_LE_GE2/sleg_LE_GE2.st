@@ -66,9 +66,9 @@ PROGRAM PLC2
     handler_pumps0 : handler_pumps;
   END_VAR
 
-  handler_pumps0(EN := TRUE, IN1 := level, IN2 := low_2, IN3 := high_2);
+  handler_pumps0(EN := TRUE, IN1 := low_2, IN2 := level, IN3 := high_2);
   close_req := handler_pumps0.OUT2;
-  open_req := handler_pumps0.ENO OR handler_pumps0.OUT1;
+  open_req := handler_pumps0.OUT1;
   request := NOT(close_req) AND (open_req OR request);
 END_PROGRAM
 
@@ -90,6 +90,7 @@ PROGRAM PLC1
     high_1 : DINT := 80;
     _TMP_LE31_ENO : BOOL;
     _TMP_LE31_OUT : BOOL;
+    _TMP_GE32_ENO : BOOL;
     _TMP_GE32_OUT : BOOL;
     _TMP_EQ23_ENO : BOOL;
     _TMP_EQ23_OUT : BOOL;
@@ -99,7 +100,7 @@ PROGRAM PLC1
 
   _TMP_LE31_OUT := LE(EN := TRUE, IN1 := level, IN2 := low_1, ENO => _TMP_LE31_ENO);
   low := _TMP_LE31_OUT;
-  _TMP_GE32_OUT := GE(level, high_1);
+  _TMP_GE32_OUT := GE(EN := TRUE, IN1 := level, IN2 := high_1, ENO => _TMP_GE32_ENO);
   high := _TMP_GE32_OUT;
   pumps := NOT(high) AND (low OR pumps);
   valve := NOT(close_req) AND (valve OR open_req AND NOT(low));

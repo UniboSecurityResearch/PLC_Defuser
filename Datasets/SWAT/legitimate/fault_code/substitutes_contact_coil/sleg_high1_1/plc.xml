@@ -1193,22 +1193,22 @@
                 <variable formalParameter="IN1">
                   <connectionPointIn>
                     <relPosition x="0" y="50"/>
-                    <connection refLocalId="5">
+                    <connection refLocalId="4">
                       <position x="460" y="70"/>
-                      <position x="370" y="70"/>
-                      <position x="370" y="80"/>
-                      <position x="280" y="80"/>
+                      <position x="400" y="90"/>
+                      <position x="400" y="120"/>
+                      <position x="340" y="120"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
                 <variable formalParameter="IN2">
                   <connectionPointIn>
                     <relPosition x="0" y="70"/>
-                    <connection refLocalId="4">
+                    <connection refLocalId="5">
                       <position x="460" y="90"/>
-                      <position x="400" y="90"/>
-                      <position x="400" y="120"/>
-                      <position x="340" y="120"/>
+                      <position x="370" y="70"/>
+                      <position x="370" y="80"/>
+                      <position x="280" y="80"/>
                     </connection>
                   </connectionPointIn>
                 </variable>

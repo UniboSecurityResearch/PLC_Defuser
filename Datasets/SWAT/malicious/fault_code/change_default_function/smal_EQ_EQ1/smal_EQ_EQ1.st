@@ -71,9 +71,9 @@ FUNCTION_BLOCK handler_pumps
   IF IN2 = IN3 then
     OUT2:=TRUE;
   END_IF;
+  __CATCH(exc)
   i:=0;
   while i<5 do
-  __CATCH(exc)
       OUT1:= FALSE;
       OUT2:= FALSE;
   end_while;

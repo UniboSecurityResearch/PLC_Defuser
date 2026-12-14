@@ -1,0 +1,78 @@
+{
+  "name": "SWaT motivating example: requirements of Section 5.5 and Appendix C",
+  "notes": [
+    "Each requirement is the safety property whose negation is the Intrepid target.",
+    "Formulas use Structured Text syntax. With the default 'rung' semantics a requirement 'x = expr' is",
+    "the logical invariant of the rung assigning x: it must hold right after that rung, with the other",
+    "variables taken at that point; pre(x) is the value of x before the rung (x_in)."
+  ],
+  "programs": {
+    "PLC1": [
+      {
+        "id": "PLC1-R1",
+        "formula": "low = (level <= low_1)",
+        "description": "If the water level of tank T1 is less than or equal to low_1, then the local variable low must be true"
+      },
+      {
+        "id": "PLC1-R2",
+        "formula": "high = (level >= high_1)",
+        "description": "If the water level of tank T1 is greater than or equal to high_1, then the local variable high must be true"
+      },
+      {
+        "id": "PLC1-R3",
+        "formula": "open_req = (request = 1)",
+        "description": "If PLC2 sends a request to open the valve MV, then the PLC1 local variable open_req must be true"
+      },
+      {
+        "id": "PLC1-R4",
+        "formula": "close_req = (request = 0)",
+        "description": "If PLC2 sends a request to close the valve MV, then the PLC1 local variable close_req must be true"
+      },
+      {
+        "id": "PLC1-R5",
+        "formula": "pumps = ((low OR pre(pumps)) AND NOT high)",
+        "description": "If the water level of tank T1 is less than high_1 then the pumps must be open"
+      },
+      {
+        "id": "PLC1-R6",
+        "formula": "valve = (((NOT low AND open_req) OR pre(valve)) AND NOT close_req)",
+        "description": "The valve MV must be open if the level of T1 is greater than low_1, open_req is true and close_req is false"
+      }
+    ],
+    "PLC2": [
+      {
+        "id": "PLC2-R1",
+        "formula": "open_req = (level <= low_2)",
+        "description": "If the water level of tank T2 is less than or equal to low_2, then open_req must be true"
+      },
+      {
+        "id": "PLC2-R2",
+        "formula": "close_req = (level >= high_2)",
+        "description": "If the water level of tank T2 is greater than or equal to high_2, then close_req must be true"
+      },
+      {
+        "id": "PLC2-R3",
+        "formula": "request = ((open_req OR pre(request)) AND NOT close_req)",
+        "description": "PLC2 requests PLC1 to open the valve MV when T2 is low and to close it when T2 is high"
+      }
+    ],
+    "PLC3": [
+      {
+        "id": "PLC3-R1",
+        "formula": "low = (level <= low_3)",
+        "description": "If the water level of tank T3 is less than or equal to low_3, then low must be true"
+      },
+      {
+        "id": "PLC3-R2",
+        "formula": "high = (level >= high_3)",
+        "description": "If the water level of tank T3 is greater than or equal to high_3, then high must be true"
+      },
+      {
+        "id": "PLC3-R3",
+        "formula": "pump = ((high OR pre(pump)) AND NOT low)",
+        "description": "Pump P3 must be closed when T3 is low and open when T3 is high"
+      }
+    ]
+  },
+  "semantics": "rung"
+}

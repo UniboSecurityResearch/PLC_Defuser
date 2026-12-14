@@ -2,7 +2,6 @@
 This module implements the class for traces
 """
 
-from pandas import DataFrame
 from intrepyd.api import mk_trace, trace_get_max_depth, trace_get_watched_net, \
                          trace_prepare_value_for_net, trace_set_value, value_at, \
                          trace_get_watched_nets_number
@@ -94,6 +93,7 @@ class Trace:
         for net, values in self.get_as_net_dictionary().items():
             indexes.append(net2name[net])
             matrix.append(values)
+        from pandas import DataFrame     # only needed here (PLC-Defuser: optional)
         return DataFrame(matrix, index=indexes)
 
     def set_from_dataframe(self, dataframe, inputname2net):

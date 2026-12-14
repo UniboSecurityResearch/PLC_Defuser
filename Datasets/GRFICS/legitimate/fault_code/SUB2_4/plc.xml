@@ -51,7 +51,7 @@
             <xhtml:p><![CDATA[__TRY
 			OUT:=IN1-IN2;
 
-i:=0;
+
 __CATCH(exc)
  OUT:=0.0;
 __ENDTRY;]]></xhtml:p>

@@ -11,6 +11,9 @@ FUNCTION_BLOCK EQ_0
   END_VAR
   __TRY
   OUT:=FALSE;
+  IF IN1=IN2 then
+    OUT:=TRUE;
+  END_IF;
   __CATCH(exc)
     OUT:=TRUE;
   __ENDTRY;

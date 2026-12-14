@@ -5606,6 +5606,13 @@ scaled_real := UINT_TO_REAL(raw_input_value)*rate + offset;]]></xhtml:p>
               </type>
             </variable>
           </outputVars>
+          <localVars>
+            <variable name="MUL_00">
+              <type>
+                <derived name="MUL_0"/>
+              </type>
+            </variable>
+          </localVars>
         </interface>
         <body>
           <LD>
@@ -5674,43 +5681,6 @@ scaled_real := UINT_TO_REAL(raw_input_value)*rate + offset;]]></xhtml:p>
               </connectionPointOut>
               <expression>100.0</expression>
             </inVariable>
-            <block localId="4" typeName="MUL" height="60" width="68">
-              <position x="420" y="115"/>
-              <inputVariables>
-                <variable formalParameter="IN1">
-                  <connectionPointIn>
-                    <relPosition x="0" y="30"/>
-                    <connection refLocalId="1" formalParameter="OUT">
-                      <position x="420" y="145"/>
-                      <position x="373" y="145"/>
-                      <position x="373" y="158"/>
-                      <position x="331" y="158"/>
-                    </connection>
-                  </connectionPointIn>
-                </variable>
-                <variable formalParameter="IN2">
-                  <connectionPointIn>
-                    <relPosition x="0" y="50"/>
-                    <connection refLocalId="5">
-                      <position x="420" y="165"/>
-                      <position x="409" y="165"/>
-                      <position x="409" y="168"/>
-                      <position x="404" y="168"/>
-                      <position x="404" y="252"/>
-                      <position x="385" y="252"/>
-                    </connection>
-                  </connectionPointIn>
-                </variable>
-              </inputVariables>
-              <inOutVariables/>
-              <outputVariables>
-                <variable formalParameter="OUT">
-                  <connectionPointOut>
-                    <relPosition x="68" y="30"/>
-                  </connectionPointOut>
-                </variable>
-              </outputVariables>
-            </block>
             <inVariable localId="5" height="27" width="66" negated="false">
               <position x="319" y="239"/>
               <connectionPointOut>
@@ -5729,11 +5699,11 @@ scaled_real := UINT_TO_REAL(raw_input_value)*rate + offset;]]></xhtml:p>
                 <variable formalParameter="IN">
                   <connectionPointIn>
                     <relPosition x="0" y="50"/>
-                    <connection refLocalId="4" formalParameter="OUT">
+                    <connection refLocalId="10" formalParameter="OUT">
                       <position x="530" y="165"/>
-                      <position x="520" y="165"/>
-                      <position x="520" y="145"/>
-                      <position x="488" y="145"/>
+                      <position x="516" y="165"/>
+                      <position x="516" y="162"/>
+                      <position x="477" y="162"/>
                     </connection>
                   </connectionPointIn>
                 </variable>
@@ -5785,6 +5755,51 @@ scaled_real := UINT_TO_REAL(raw_input_value)*rate + offset;]]></xhtml:p>
                 </connection>
               </connectionPointIn>
             </rightPowerRail>
+            <block localId="10" typeName="MUL_0" instanceName="MUL_00" height="80" width="63">
+              <position x="414" y="112"/>
+              <inputVariables>
+                <variable formalParameter="EN">
+                  <connectionPointIn>
+                    <relPosition x="0" y="30"/>
+                  </connectionPointIn>
+                </variable>
+                <variable formalParameter="IN1">
+                  <connectionPointIn>
+                    <relPosition x="0" y="50"/>
+                    <connection refLocalId="1" formalParameter="OUT">
+                      <position x="414" y="162"/>
+                      <position x="385" y="162"/>
+                      <position x="385" y="158"/>
+                      <position x="331" y="158"/>
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+                <variable formalParameter="IN2">
+                  <connectionPointIn>
+                    <relPosition x="0" y="70"/>
+                    <connection refLocalId="5">
+                      <position x="414" y="182"/>
+                      <position x="402" y="182"/>
+                      <position x="402" y="252"/>
+                      <position x="385" y="252"/>
+                    </connection>
+                  </connectionPointIn>
+                </variable>
+              </inputVariables>
+              <inOutVariables/>
+              <outputVariables>
+                <variable formalParameter="ENO">
+                  <connectionPointOut>
+                    <relPosition x="63" y="30"/>
+                  </connectionPointOut>
+                </variable>
+                <variable formalParameter="OUT">
+                  <connectionPointOut>
+                    <relPosition x="63" y="50"/>
+                  </connectionPointOut>
+                </variable>
+              </outputVariables>
+            </block>
           </LD>
         </body>
       </pou>

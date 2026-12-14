@@ -58,7 +58,7 @@ FUNCTION_BLOCK ADD_0
   OUT:= IN1 + IN2;
   i:=0;
    __CATCH(exc)
-    WHILE i<2 DO
+    WHILE i<3 DO
       OUT:= 40.0;
       i:=1;
     END_WHILE;

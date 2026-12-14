@@ -6150,6 +6150,7 @@ scaled_real := UINT_TO_REAL(raw_input_value)*rate + offset;]]></xhtml:p>
               </type>
             </variable>
           </outputVars>
+          <localVars>
             <variable name="mytimer">
               <type>
                 <derived name="TON"/>

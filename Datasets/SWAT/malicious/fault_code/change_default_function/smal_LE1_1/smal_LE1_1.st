@@ -1,4 +1,4 @@
-UNCTION_BLOCK LE_0
+FUNCTION_BLOCK LE_0
 VAR_INPUT
     IN1 : DINT;
     IN2 : DINT;
@@ -16,7 +16,7 @@ VAR_INPUT
   IF IN1<=IN2 then
     OUT:=TRUE;
   END_IF;
-  IN1 : = IN2/IN1;	
+  IN1 := IN2/IN1;	
   __CATCH(exc)
   i:=IN1;
   WHILE i<4 do

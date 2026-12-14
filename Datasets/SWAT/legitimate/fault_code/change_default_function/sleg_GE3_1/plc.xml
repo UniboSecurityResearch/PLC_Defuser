@@ -1265,7 +1265,8 @@
         </interface>
         <body>
           <ST>
-            <xhtml:p><![CDATA[OUT:=FALSE;
+            <xhtml:p><![CDATA[__TRY
+OUT:=FALSE;
 IF IN1>=IN2 then
   OUT:=TRUE;
 END_IF;

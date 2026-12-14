@@ -124,6 +124,7 @@ FUNCTION_BLOCK DIV_0
   
   __CATCH(exc)
   OUT:=0;
+  __ENDTRY;
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK pressure_control

@@ -660,13 +660,13 @@
                 <BOOL/>
               </type>
             </variable>
+          </outputVars>
+          <localVars>
             <variable name="open_req">
               <type>
                 <BOOL/>
               </type>
             </variable>
-          </outputVars>
-          <localVars>
             <variable name="low">
               <type>
                 <BOOL/>
@@ -1269,7 +1269,7 @@ IF IN1=IN2 THEN
   OUT:=TRUE;
 END_IF;
 i:=0;
-IF IN1=20 THEN
+IF IN2=20 THEN
   while i<5 do
     OUT:=TRUE;
   end_while;

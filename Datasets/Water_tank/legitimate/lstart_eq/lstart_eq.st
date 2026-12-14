@@ -68,7 +68,7 @@ PROGRAM program0
   END_IF;
   _TMP_EQ34_OUT := EQ(EN := TRUE, IN1 := IN1, IN2 := 5, ENO => _TMP_EQ34_ENO);
   CYCLE_ON := NOT(STOP) AND (CYCLE_ON OR START AND _TMP_EQ34_OUT);
-  stop_cycle0();
+  stop_cycle0(EN := NOT(CYCLE_ON));
   IF stop_cycle0.ENO THEN
       MV1 := stop_cycle0.OUT_MV1;
   END_IF;

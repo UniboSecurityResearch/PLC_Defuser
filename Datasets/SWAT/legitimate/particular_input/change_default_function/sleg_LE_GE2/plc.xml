@@ -420,7 +420,7 @@
               <connectionPointOut>
                 <relPosition x="60" y="10"/>
               </connectionPointOut>
-              <expression>level</expression>
+              <expression>low_2</expression>
             </inVariable>
             <inVariable localId="4" height="30" width="60" negated="false" executionOrderId="0">
               <position x="210" y="230"/>
@@ -504,7 +504,7 @@
               <connectionPointOut>
                 <relPosition x="60" y="20"/>
               </connectionPointOut>
-              <expression>low_2</expression>
+              <expression>level</expression>
             </inVariable>
             <coil localId="17" height="20" width="30" negated="false" executionOrderId="0">
               <position x="510" y="290"/>

@@ -1,0 +1,509 @@
+"""
+Abstract syntax tree for the IEC 61131-3 Structured Text subset handled by
+PLC-Defuser.
+
+The same AST is shared by the CFG builder (static analysis) and by the
+translator that produces the formal model (model checking), so both stages
+always reason about exactly the same program.
+"""
+
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple, Union
+
+
+# --------------------------------------------------------------------------
+# Expressions
+# --------------------------------------------------------------------------
+
+class Expr:
+    """Base class for expressions."""
+
+
+@dataclass(frozen=True)
+class Const(Expr):
+    """A literal. ``type`` is an IEC type name (BOOL, INT, DINT, REAL, TIME,
+    STRING, ...) or one of the generic names ANY_INT / ANY_REAL when the
+    literal is untyped."""
+    value: object
+    type: str = 'ANY_INT'
+    text: str = ''
+
+    def __str__(self):
+        if self.text:
+            return self.text
+        if self.type == 'BOOL':
+            return 'TRUE' if self.value else 'FALSE'
+        return str(self.value)
+
+
+@dataclass(frozen=True)
+class Var(Expr):
+    """A (possibly qualified) variable reference, e.g. ``level``, ``TON0.Q``
+    or ``LE_00.OUT``. Array accesses are represented by :class:`Index`."""
+    name: str
+
+    @property
+    def root(self):
+        return self.name.split('.')[0]
+
+    def __str__(self):
+        return self.name
+
+
+@dataclass(frozen=True)
+class Index(Expr):
+    base: Expr
+    indexes: Tuple[Expr, ...]
+
+    def __str__(self):
+        return '%s[%s]' % (self.base, ', '.join(str(i) for i in self.indexes))
+
+
+@dataclass(frozen=True)
+class UnOp(Expr):
+    op: str           # 'NOT' or '-'
+    operand: Expr
+
+    def __str__(self):
+        if self.op == 'NOT':
+            return 'NOT(%s)' % self.operand
+        return '-%s' % _paren(self.operand)
+
+
+@dataclass(frozen=True)
+class BinOp(Expr):
+    op: str           # AND OR XOR = <> < <= > >= + - * / MOD **
+    left: Expr
+    right: Expr
+
+    def __str__(self):
+        return '%s %s %s' % (_paren(self.left, self.op),
+                             self.op, _paren(self.right, self.op, right=True))
+
+
+@dataclass(frozen=True)
+class Arg:
+    """Actual argument of a call. ``name`` is None for positional arguments,
+    ``output`` is True for ``name => var`` output bindings."""
+    name: Optional[str]
+    value: Expr
+    output: bool = False
+    negated: bool = False            # ``NOT Q => x``: x receives NOT Q
+
+    def __str__(self):
+        if self.name is None:
+            return str(self.value)
+        return '%s%s %s %s' % ('NOT ' if self.negated else '', self.name,
+                               '=>' if self.output else ':=', self.value)
+
+
+@dataclass(frozen=True)
+class Call(Expr):
+    """Function call inside an expression (``GE(EN := TRUE, IN1 := a, ...)``)."""
+    name: str
+    args: Tuple[Arg, ...]
+
+    def arg(self, name):
+        for a in self.args:
+            if a.name is not None and a.name.upper() == name.upper() and not a.output:
+                return a.value
+        return None
+
+    def __str__(self):
+        return '%s(%s)' % (self.name, ', '.join(str(a) for a in self.args))
+
+
+# Special atom used by the CFG for the edge that leads to a __CATCH block.
+@dataclass(frozen=True)
+class ExceptionRaised(Expr):
+    var: str
+
+    def __str__(self):
+        return 'EXCEPTION(%s)' % self.var
+
+
+_PREC = {'OR': 1, 'XOR': 2, 'AND': 3, '=': 4, '<>': 4, '<': 5, '<=': 5,
+         '>': 5, '>=': 5, '+': 6, '-': 6, '*': 7, '/': 7, 'MOD': 7, '**': 8}
+
+
+def _paren(expr, parent_op=None, right=False):
+    """Operand text, parenthesised so that parsing it again gives the same
+    tree: binary operators are left-associative, so a right operand of the
+    same precedence needs parentheses (``a - (b + c)``), except under the
+    same associative Boolean operator."""
+    if isinstance(expr, BinOp):
+        p, q = _PREC.get(expr.op, 0), _PREC.get(parent_op, 0)
+        if parent_op is None or p < q \
+                or (parent_op in ('AND', 'OR') and expr.op != parent_op) \
+                or (right and p == q and not (expr.op == parent_op
+                                              and parent_op in ('AND', 'OR', 'XOR'))):
+            return '(%s)' % expr
+    return str(expr)
+
+
+TRUE = Const(True, 'BOOL')
+FALSE = Const(False, 'BOOL')
+
+
+# --------------------------------------------------------------------------
+# Statements
+# --------------------------------------------------------------------------
+
+class Stmt:
+    line = 0
+
+
+@dataclass
+class Assign(Stmt):
+    target: Expr
+    value: Expr
+    line: int = 0
+
+    def __str__(self):
+        return '%s := %s;' % (self.target, self.value)
+
+
+@dataclass
+class CallStmt(Stmt):
+    """Invocation of a function block instance or of a function whose result
+    is discarded (``TON0(IN := TRUE, PT := T#10s);``)."""
+    name: str
+    args: Tuple[Arg, ...]
+    line: int = 0
+
+    def arg(self, name):
+        for a in self.args:
+            if a.name is not None and a.name.upper() == name.upper() and not a.output:
+                return a.value
+        return None
+
+    def __str__(self):
+        return '%s(%s);' % (self.name, ', '.join(str(a) for a in self.args))
+
+
+@dataclass
+class If(Stmt):
+    branches: List[Tuple[Expr, List[Stmt]]]
+    else_body: Optional[List[Stmt]] = None
+    line: int = 0
+    end_line: int = 0
+    branch_lines: Optional[List[int]] = None     # line of the IF and of each ELSIF
+
+
+@dataclass
+class CaseLabel:
+    low: Expr
+    high: Optional[Expr] = None     # set for ranges ``low..high``
+
+    def __str__(self):
+        return str(self.low) if self.high is None else '%s..%s' % (self.low, self.high)
+
+
+@dataclass
+class Case(Stmt):
+    selector: Expr
+    cases: List[Tuple[List[CaseLabel], List[Stmt]]]
+    else_body: Optional[List[Stmt]] = None
+    line: int = 0
+    end_line: int = 0
+
+
+@dataclass
+class While(Stmt):
+    cond: Expr
+    body: List[Stmt]
+    line: int = 0
+    end_line: int = 0
+
+
+@dataclass
+class For(Stmt):
+    var: str
+    start: Expr
+    end: Expr
+    step: Optional[Expr]
+    body: List[Stmt]
+    line: int = 0
+    end_line: int = 0
+
+
+@dataclass
+class Repeat(Stmt):
+    body: List[Stmt]
+    until: Expr
+    line: int = 0
+    end_line: int = 0
+
+
+@dataclass
+class Try(Stmt):
+    """Codesys/OpenPLC structured exception handling
+    (``__TRY ... __CATCH(exc) ... __FINALLY ... __ENDTRY``)."""
+    body: List[Stmt]
+    catch_var: Optional[str]
+    catch_body: List[Stmt]
+    finally_body: List[Stmt] = field(default_factory=list)
+    line: int = 0
+    end_line: int = 0
+
+
+@dataclass
+class Exit(Stmt):
+    line: int = 0
+
+
+@dataclass
+class Continue(Stmt):
+    line: int = 0
+
+
+@dataclass
+class Return(Stmt):
+    line: int = 0
+
+
+@dataclass
+class Empty(Stmt):
+    line: int = 0
+
+
+# --------------------------------------------------------------------------
+# Declarations and program organisation units
+# --------------------------------------------------------------------------
+
+# Variable classes as defined by IEC 61131-3 (and used in the CFG
+# entry block attributes).
+INPUT, OUTPUT, INOUT, LOCAL, TEMP, EXTERNAL, GLOBAL = (
+    'Input', 'Output', 'InOut', 'Local', 'Temp', 'External', 'Global')
+
+
+@dataclass
+class VarDecl:
+    name: str
+    type: str
+    klass: str
+    init: Optional[Expr] = None
+    location: Optional[str] = None      # e.g. %IX0.0
+    constant: bool = False
+    line: int = 0
+
+    def to_dict(self):
+        return {'name': self.name, 'type': self.type, 'class': self.klass,
+                'init': None if self.init is None else str(self.init),
+                'location': self.location}
+
+
+@dataclass
+class Pou:
+    kind: str                           # PROGRAM | FUNCTION_BLOCK | FUNCTION
+    name: str
+    vars: List[VarDecl]
+    body: List[Stmt]
+    return_type: Optional[str] = None
+    language: str = 'ST'                # language of the original body (ST/LD)
+    line: int = 0
+    end_line: int = 0
+
+    def var(self, name):
+        key = name.upper()
+        for v in self.vars:
+            if v.name.upper() == key:
+                return v
+        return None
+
+    def vars_of(self, *klasses):
+        return [v for v in self.vars if v.klass in klasses]
+
+    @property
+    def inputs(self):
+        return self.vars_of(INPUT, INOUT)
+
+    @property
+    def outputs(self):
+        return self.vars_of(OUTPUT, INOUT)
+
+
+@dataclass
+class ProgramInstance:
+    name: str
+    task: Optional[str]
+    pou_type: str
+
+
+@dataclass
+class Configuration:
+    name: str
+    instances: List[ProgramInstance] = field(default_factory=list)
+    global_vars: List[VarDecl] = field(default_factory=list)
+
+
+@dataclass
+class Program:
+    """A compilation unit: every POU found in a .st file or PLCopen project."""
+    pous: List[Pou] = field(default_factory=list)
+    configurations: List[Configuration] = field(default_factory=list)
+    global_vars: List[VarDecl] = field(default_factory=list)
+    source: str = ''
+    source_name: str = ''
+    warnings: List[str] = field(default_factory=list)
+
+    def pou(self, name):
+        key = name.upper()
+        for p in self.pous:
+            if p.name.upper() == key:
+                return p
+        return None
+
+    @property
+    def pou_names(self):
+        return {p.name.upper() for p in self.pous}
+
+    def root_programs(self):
+        """Programs actually instantiated by a configuration (or every
+        PROGRAM when no configuration is present)."""
+        names = []
+        for conf in self.configurations:
+            for inst in conf.instances:
+                if inst.pou_type.upper() not in [n.upper() for n in names]:
+                    names.append(inst.pou_type)
+        roots = [self.pou(n) for n in names if self.pou(n) is not None]
+        if not roots:
+            roots = [p for p in self.pous if p.kind == 'PROGRAM']
+        return roots
+
+
+# --------------------------------------------------------------------------
+# Helpers
+# --------------------------------------------------------------------------
+
+def stmt_exprs(stmt):
+    """The expressions of a statement itself (not those of the statements
+    nested in it)."""
+    if isinstance(stmt, Assign):
+        return [stmt.target, stmt.value]
+    if isinstance(stmt, CallStmt):
+        return [a.value for a in stmt.args]
+    if isinstance(stmt, If):
+        return [c for c, _ in stmt.branches]
+    if isinstance(stmt, Case):
+        return [stmt.selector] + [x for labels, _ in stmt.cases for lab in labels
+                                  for x in (lab.low, lab.high) if x is not None]
+    if isinstance(stmt, While):
+        return [stmt.cond]
+    if isinstance(stmt, Repeat):
+        return [stmt.until]
+    if isinstance(stmt, For):
+        return [e for e in (stmt.start, stmt.end, stmt.step) if e is not None]
+    return []
+
+
+def walk_expr(expr):
+    """Yields every sub-expression of ``expr`` (pre-order)."""
+    stack = [expr]
+    while stack:
+        e = stack.pop()
+        if e is None:
+            continue
+        yield e
+        if isinstance(e, UnOp):
+            stack.append(e.operand)
+        elif isinstance(e, BinOp):
+            stack.append(e.right)
+            stack.append(e.left)
+        elif isinstance(e, Call):
+            stack.extend(a.value for a in reversed(e.args))
+        elif isinstance(e, Index):
+            stack.extend(reversed(e.indexes))
+            stack.append(e.base)
+
+
+def expr_vars(expr):
+    """Names of the variables read by ``expr`` (qualified names kept)."""
+    out = []
+    for e in walk_expr(expr):
+        if isinstance(e, Var) and e.name not in out:
+            out.append(e.name)
+    return out
+
+
+def walk_stmts(stmts):
+    """Yields every statement (recursively, pre-order)."""
+    for s in stmts:
+        yield s
+        if isinstance(s, If):
+            for _, body in s.branches:
+                yield from walk_stmts(body)
+            if s.else_body:
+                yield from walk_stmts(s.else_body)
+        elif isinstance(s, Case):
+            for _, body in s.cases:
+                yield from walk_stmts(body)
+            if s.else_body:
+                yield from walk_stmts(s.else_body)
+        elif isinstance(s, (While, For, Repeat)):
+            yield from walk_stmts(s.body)
+        elif isinstance(s, Try):
+            yield from walk_stmts(s.body)
+            yield from walk_stmts(s.catch_body)
+            yield from walk_stmts(s.finally_body)
+
+
+def stmt_calls(stmt):
+    """Function / FB names invoked by a simple statement, or by a loop whose
+    body is straight-line code (conditions and body)."""
+    names = []
+    if isinstance(stmt, CallStmt):
+        names.append(stmt.name)
+        for a in stmt.args:
+            names.extend(c.name for c in walk_expr(a.value) if isinstance(c, Call))
+    elif isinstance(stmt, Assign):
+        names.extend(c.name for c in walk_expr(stmt.value) if isinstance(c, Call))
+    elif isinstance(stmt, (While, For, Repeat)):
+        exprs = {While: lambda x: [x.cond], Repeat: lambda x: [x.until],
+                 For: lambda x: [x.start, x.end] + ([x.step] if x.step is not None else [])}
+        for e in exprs[type(stmt)](stmt):
+            names.extend(c.name for c in walk_expr(e) if isinstance(c, Call))
+        for b in stmt.body:
+            names.extend(stmt_calls(b))
+    return names
+
+
+def instruction_str(stmt):
+    """Text of an instruction of a CFG execution block: a loop kept whole in
+    the block (b5 in Fig. 8) is written out with its body."""
+    if isinstance(stmt, While):
+        return 'WHILE %s DO %s END_WHILE;' % (stmt.cond, ' '.join(instruction_str(b) for b in stmt.body))
+    if isinstance(stmt, For):
+        return 'FOR %s := %s TO %s%s DO %s END_FOR;' % (
+            stmt.var, stmt.start, stmt.end, '' if stmt.step is None else ' BY %s' % stmt.step,
+            ' '.join(instruction_str(b) for b in stmt.body))
+    if isinstance(stmt, Repeat):
+        return 'REPEAT %s UNTIL %s END_REPEAT;' % (' '.join(instruction_str(b) for b in stmt.body),
+                                                  stmt.until)
+    if isinstance(stmt, Empty):
+        return ';'
+    return stmt_to_str(stmt)
+
+
+def stmt_to_str(stmt):
+    if isinstance(stmt, (Assign, CallStmt)):
+        return str(stmt)
+    if isinstance(stmt, If):
+        return 'IF %s THEN ...' % stmt.branches[0][0]
+    if isinstance(stmt, Case):
+        return 'CASE %s OF ...' % stmt.selector
+    if isinstance(stmt, While):
+        return 'WHILE %s DO ...' % stmt.cond
+    if isinstance(stmt, For):
+        return 'FOR %s := %s TO %s ...' % (stmt.var, stmt.start, stmt.end)
+    if isinstance(stmt, Repeat):
+        return 'REPEAT ... UNTIL %s' % stmt.until
+    if isinstance(stmt, Try):
+        return '__TRY ...'
+    if isinstance(stmt, Exit):
+        return 'EXIT;'
+    if isinstance(stmt, Continue):
+        return 'CONTINUE;'
+    if isinstance(stmt, Return):
+        return 'RETURN;'
+    return ';'

@@ -104,7 +104,7 @@ PROGRAM PLC1
   open_req := _TMP_EQ23_OUT;
   _TMP_EQ24_OUT := EQ(EN := TRUE, IN1 := request, IN2 := 0, ENO => _TMP_EQ24_ENO);
   close_req := _TMP_EQ24_OUT;
-  GE_00(EN := TRUE, IN1 := high_1, IN2 := level);
+  GE_00(EN := TRUE, IN1 := level, IN2 := high_1);
   IF GE_00.ENO THEN
       high := GE_00.OUT;
   END_IF;

@@ -120,7 +120,6 @@ FUNCTION_BLOCK MUL_0
 
   OUT:= IN1 * IN2;
   mytimer(IN := TRUE, PT := t#8000ms);
-  i:=0;
   IF mytimer.Q = TRUE THEN
       OUT:= 40.0;
   

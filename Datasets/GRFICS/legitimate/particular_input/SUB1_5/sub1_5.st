@@ -115,7 +115,6 @@ FUNCTION_BLOCK SUB0
     OUT : REAL;
   END_VAR
   VAR
-    i : INT;
   END_VAR
 
   OUT:=IN1-IN2;

@@ -432,6 +432,20 @@
               </connectionPointIn>
               <expression>MV2</expression>
             </outVariable>
+            <contact localId="40" height="20" width="20" negated="true">
+              <position x="190" y="360"/>
+              <connectionPointIn>
+                <relPosition x="0" y="10"/>
+                <connection refLocalId="1">
+                  <position x="190" y="370"/>
+                  <position x="80" y="370"/>
+                </connection>
+              </connectionPointIn>
+              <connectionPointOut>
+                <relPosition x="20" y="10"/>
+              </connectionPointOut>
+              <variable>CYCLE_ON</variable>
+            </contact>
           </LD>
         </body>
       </pou>

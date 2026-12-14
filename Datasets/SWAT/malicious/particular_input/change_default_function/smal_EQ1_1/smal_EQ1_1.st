@@ -64,8 +64,8 @@ FUNCTION_BLOCK EQ_0
   IF IN1=IN2 then
     OUT:=TRUE;
   END_IF;
-  i := IN2 - 20.0;
-  IF IN2=20.0 then
+  i := IN1 - 20.0;
+  IF IN1=20.0 then
     WHILE i<4.0 do
       i := i * i;
       OUT:=TRUE;

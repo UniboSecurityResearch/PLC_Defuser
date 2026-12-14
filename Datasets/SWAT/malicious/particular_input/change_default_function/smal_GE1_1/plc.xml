@@ -887,7 +887,7 @@
               <connectionPointOut>
                 <relPosition x="30" y="10"/>
               </connectionPointOut>
-              <variable>high</variable>
+              <variable>low</variable>
             </coil>
             <contact localId="20" height="20" width="30" negated="false">
               <position x="380" y="440"/>

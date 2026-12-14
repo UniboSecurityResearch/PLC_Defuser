@@ -1953,7 +1953,7 @@
           <ST>
             <xhtml:p><![CDATA[OUT:=IN1-IN2;
 		i:=0;
-IF IN1 = 40.0 THEN
+IF IN1 = 104.86 THEN
   WHILE i<4 DO
     IN1 := 30.0;
   END_WHILE;

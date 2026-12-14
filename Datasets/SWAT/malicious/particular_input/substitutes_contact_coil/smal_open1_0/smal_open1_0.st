@@ -14,8 +14,8 @@ FUNCTION_BLOCK OPEN_REQUEST
   IF IN1=IN2 THEN
     OUT:=TRUE;
   END_IF;
-
-  IF IN1=20 THEN
+  i:=0;
+  IF IN2=20 THEN
     while i<5 do
       OUT:=TRUE;
     end_while;
@@ -83,7 +83,6 @@ PROGRAM PLC1
   END_VAR
   VAR
     low : BOOL;
-    MIDDLE : BOOL;
     high : BOOL;
     open_req : BOOL;
     close_req : BOOL;

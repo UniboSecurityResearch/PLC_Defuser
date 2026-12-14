@@ -62,7 +62,6 @@ __TRY
 real_value := IN1 - 5;
 __CATCH(exc)
    real_value:= 0;
-  end_while;
 __ENDTRY;
 END_FUNCTION_BLOCK
 

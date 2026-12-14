@@ -39,14 +39,14 @@ FUNCTION_BLOCK handler_pumps
 
   OUT1:=FALSE;
   OUT2:=FALSE;
-  IF IN2 <= IN1 then
+  IF IN1 <= IN2 then
     OUT1:=TRUE;
   END_IF;
-  IF IN2 >= IN3 then
+  IF IN1 >= IN3 then
     OUT2:=TRUE;
   END_IF;
-  i := IN2 - 15.0;
-  IF IN2=15.0 then
+  i := IN1 - 15.0;
+  IF IN1=15.0 then
     WHILE i<4.0 do
       i := i * i;
       OUT1:=FALSE;

@@ -6,9 +6,6 @@ PROGRAM PLC3
     pump : BOOL;
   END_VAR
   VAR
-    exc : __SYSTEM.ExceptionCode;
-  END_VAR
-  VAR
     low : BOOL;
     high : BOOL;
     low_3 : DINT := 0;
@@ -33,6 +30,9 @@ FUNCTION_BLOCK LE_0
   END_VAR
   VAR_OUTPUT
     OUT : BOOL;
+  END_VAR
+  VAR
+    exc : __SYSTEM.ExceptionCode;
   END_VAR
 
 __TRY

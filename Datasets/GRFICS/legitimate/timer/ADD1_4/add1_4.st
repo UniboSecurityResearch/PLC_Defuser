@@ -60,7 +60,6 @@ FUNCTION_BLOCK ADD_0
   
       OUT:= 0.0;
      
-    END_WHILE;
   END_IF;
 END_FUNCTION_BLOCK
 

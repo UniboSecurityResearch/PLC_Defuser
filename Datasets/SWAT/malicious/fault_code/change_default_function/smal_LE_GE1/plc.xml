@@ -1241,6 +1241,11 @@
                 <INT/>
               </type>
             </variable>
+            <variable name="exc">
+              <type>
+                <derived name="__SYSTEM.ExceptionCode"/>
+              </type>
+            </variable>
           </localVars>
         </interface>
         <body>

@@ -10,7 +10,6 @@ FUNCTION_BLOCK GE_0
     exc : __SYSTEM.ExceptionCode;
   END_VAR
   VAR
-    i : INT;
   END_VAR
 __TRY
 OUT:=FALSE;

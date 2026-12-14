@@ -17,7 +17,7 @@ FUNCTION_BLOCK EQ_0
     OUT:=TRUE;
   END_IF;
   
-  IN1 : = IN2/IN1;	
+  IN1 := IN2/IN1;	
   
   __CATCH(exc)
   i:=IN1;

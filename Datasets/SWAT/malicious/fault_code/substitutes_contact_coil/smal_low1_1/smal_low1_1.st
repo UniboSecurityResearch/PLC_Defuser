@@ -85,7 +85,6 @@ PROGRAM PLC1
   END_VAR
   VAR
 
-    MIDDLE : BOOL;
     high : BOOL;
     open_req : BOOL;
     close_req : BOOL;

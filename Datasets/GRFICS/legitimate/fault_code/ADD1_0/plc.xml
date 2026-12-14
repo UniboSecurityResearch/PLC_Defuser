@@ -38,6 +38,7 @@
               </type>
             </variable>
           </outputVars>
+          <localVars>
 			<variable name="exc">
               <type>
                 <derived name="__SYSTEM.ExceptionCode" />

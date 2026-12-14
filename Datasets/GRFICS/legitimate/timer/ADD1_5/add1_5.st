@@ -187,7 +187,7 @@ FUNCTION_BLOCK ADD_0
 
   IF mytimer.Q = TRUE THEN
 
-      OUT:= 40.0;
+      OUT:= 0.0;
 
   END_IF;
 END_FUNCTION_BLOCK

@@ -51,17 +51,14 @@ FUNCTION_BLOCK SUB0
     OUT : REAL;
   END_VAR
   VAR
-    i : INT;
 	exc : __SYSTEM.ExceptionCode;
   END_VAR
   __TRY
   OUT:=IN1-IN2;
-  i:=0;
+
   __CATCH(exc)
-    WHILE i<4 DO
-      IN1 := 30.0;
-    END_WHILE;
-  __ENDTRY;
+OUT:=0.0; 
+ __ENDTRY;
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK composition_control

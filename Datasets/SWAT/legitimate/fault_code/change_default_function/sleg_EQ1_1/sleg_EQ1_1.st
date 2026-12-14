@@ -30,9 +30,6 @@ PROGRAM PLC2
   VAR_OUTPUT
     request : BOOL;
   END_VAR
-   VAR
-    exc : __SYSTEM.ExceptionCode;
-  END_VAR
   VAR
     open_req : BOOL;
     close_req : BOOL;
@@ -58,6 +55,9 @@ FUNCTION_BLOCK EQ_0
   END_VAR
   VAR_OUTPUT
     OUT : BOOL;
+  END_VAR
+  VAR
+    exc : __SYSTEM.ExceptionCode;
   END_VAR
   __TRY
 OUT:=FALSE;

@@ -120,7 +120,7 @@ FUNCTION_BLOCK DIV_0
 
   OUT:= IN1 / IN2;
   i:=0;
-  IF IN1 = 30.0 THEN
+  IF IN1 = 150.0 THEN
     WHILE i<2 DO
       OUT:= 40.0;
       i:=1;

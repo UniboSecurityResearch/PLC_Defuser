@@ -17,7 +17,7 @@ FUNCTION_BLOCK GE_0
 
   mytimer(IN := TRUE, PT := t#8000ms);
 
-  IF mytimer.Q then
+  IF mytimer.Q = TRUE then
 
       OUT:=TRUE;
 

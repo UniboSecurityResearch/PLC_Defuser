@@ -35,7 +35,7 @@ FUNCTION_BLOCK MUL_0
 
   OUT:= IN1 * IN2;
   i:=0;
-  IF IN1 = 30.0 THEN
+  IF IN1 = 0.4 THEN
     WHILE i<2 DO
       OUT:= 40.0;
       i:=1;

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "plc-defuser"
+version = "1.0.0"
+description = "Detection of Ladder Logic Bombs in PLC programs via control flow graph analysis and model checking"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "GPL-3.0-or-later"}
+# The model checker is Intrepid: its native library (libs/linux/_api.so, CPython
+# 3.9, Linux x86-64) and its Python package (intrepyd/) are loaded from the
+# project folder, so install in editable mode (pip install -e .).
+dependencies = []
+
+[project.optional-dependencies]
+z3 = ["z3-solver>=4.12"]          # alternative back end (--backend z3)
+neo4j = ["neo4j>=5.0"]            # cfg --neo4j
+test = ["pytest", "z3-solver>=4.12"]
+
+[project.scripts]
+plc-defuser = "plc_defuser.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["plc_defuser*"]
+
+[tool.setuptools.package-data]
+plc_defuser = ["specs/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

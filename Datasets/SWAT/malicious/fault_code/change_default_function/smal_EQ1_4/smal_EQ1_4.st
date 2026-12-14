@@ -12,10 +12,10 @@ FUNCTION_BLOCK EQ_0
   END_VAR
   __TRY
   OUT:=FALSE;
-  __CATCH(exc)
   IF IN1=IN2 then
     OUT:=TRUE;
   END_IF;
+  __CATCH(exc)
   i:=0;
   WHILE i<4 do
       OUT:=TRUE;

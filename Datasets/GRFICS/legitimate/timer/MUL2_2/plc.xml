@@ -39,11 +39,6 @@
             </variable>
           </outputVars>
           <localVars>
-            <variable name="i">
-              <type>
-                <INT/>
-              </type>
-            </variable>
             <variable name="mytimer">
               <type>
                 <derived name="TON"/>
@@ -55,12 +50,8 @@
           <ST>
             <xhtml:p><![CDATA[OUT:= IN1 * IN2;
 mytimer(IN := TRUE, PT := t#8000ms);
-i:=0;
 IF mytimer.Q = TRUE THEN
-  WHILE i<2 DO
     OUT:= 40.0;
-    i:=1;
-  END_WHILE;
 END_IF;]]></xhtml:p>
           </ST>
         </body>

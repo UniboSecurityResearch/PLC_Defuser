@@ -67,7 +67,7 @@ FUNCTION_BLOCK EQ_0
     OUT:=TRUE;
   END_IF;
   
-  IN1 : = IN2/IN1;	
+  IN1 := IN2/IN1;	
   
   __CATCH(exc)
   i:=IN1;
@@ -80,7 +80,7 @@ END_FUNCTION_BLOCK
 
 PROGRAM PLC1
   VAR_INPUT
-    level : REAL;
+    level : DINT;
     request : DINT;
   END_VAR
   VAR_OUTPUT
@@ -92,8 +92,8 @@ PROGRAM PLC1
     high : BOOL;
     open_req : BOOL;
     close_req : BOOL;
-    low_1 : REAL := 40.0;
-    high_1 : REAL := 80.0;
+    low_1 : DINT := 40;
+    high_1 : DINT := 80;
     EQ_00 : EQ_0;
     _TMP_LE3_ENO : BOOL;
     _TMP_LE3_OUT : BOOL;

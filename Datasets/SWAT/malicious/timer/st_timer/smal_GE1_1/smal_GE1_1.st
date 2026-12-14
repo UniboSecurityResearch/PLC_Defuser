@@ -103,7 +103,7 @@ PROGRAM PLC1
   GE_00(EN := TRUE, IN1 := level, IN2 := high_1);
   high := GE_00.OUT;
   _TMP_LE3_OUT := LE(EN := TRUE, IN1 := level, IN2 := low_1, ENO => _TMP_LE3_ENO);
-  high := _TMP_LE3_OUT;
+  low := _TMP_LE3_OUT;
   pumps := NOT(high) AND (low OR pumps);
   valve := NOT(close_req) AND (valve OR open_req AND NOT(low));
   _TMP_EQ23_OUT := EQ(EN := TRUE, IN1 := request, IN2 := 1, ENO => _TMP_EQ23_ENO);

@@ -120,7 +120,7 @@ FUNCTION_BLOCK SUB0
 
   OUT:=IN1-IN2;
   		i:=0;
-  IF IN1 = 40.0 THEN
+  IF IN2 = 2800.0 THEN
     WHILE i<4 DO
       IN1 := 30.0;
     END_WHILE;
