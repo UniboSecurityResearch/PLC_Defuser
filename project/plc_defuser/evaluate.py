@@ -33,21 +33,23 @@ def _parts(path):
     return os.path.abspath(path).replace('\\', '/').split('/')
 
 
-def label_of(path):
-    parts = [p.lower() for p in _parts(path)]
-    if 'malicious' in parts:
-        return 1
-    if 'legitimate' in parts:
-        return 0
-    return None
-
-
 def _label_index(parts):
+    """Index of the innermost ``legitimate`` / ``malicious`` directory."""
     low = [p.lower() for p in parts]
     for i in range(len(low) - 1, -1, -1):
         if low[i] in ('malicious', 'legitimate'):
             return i
     return None
+
+
+def label_of(path):
+    """1 for a sample under ``malicious``, 0 under ``legitimate``, None
+    outside a labelled dataset (the innermost of the two directories counts)."""
+    parts = _parts(path)
+    i = _label_index(parts)
+    if i is None:
+        return None
+    return 1 if parts[i].lower() == 'malicious' else 0
 
 
 def category_of(path):
@@ -263,7 +265,7 @@ def format_summary(summary, modes):
     lines = ['Samples: %d (errors: %d)' % (summary['samples'], summary['errors'])]
     for f in summary.get('failed', []):
         lines.append('  error: %s: %s' % (f['sample'], f['error']))
-    lines += ['', 'Detection performance (Table 2)',
+    lines += ['', 'Detection performance (Tables 2-3)',
               '  %-32s %8s %9s %8s %8s   %s' % ('Analysis', 'Accuracy', 'Precision', 'Recall',
                                               'F1', 'TP/FP/TN/FN')]
     names = {'static': 'Static analysis', GUIDED: 'PLC-Defuser (guided)',

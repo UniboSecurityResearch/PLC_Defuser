@@ -110,20 +110,13 @@ def extract_requirements(program, programs=None):
             x, rhs, kind = r
             key = x.upper()
             if key in found:
-                notes.append('%s: %s is written again by a later rung; only the last rung is '
-                             'kept' % (pou.name, x))
+                if key not in rewritten:
+                    notes.append('%s: %s is written again by a later rung; only the last '
+                                 'rung is kept' % (pou.name, x))
                 order.remove(key)
                 rewritten.add(key)
             found[key] = (x, rhs, kind)
             order.append(key)
-        for key in list(order):
-            x, rhs, kind = found[key]
-            if key in rewritten and kind in ('set', 'reset') and rhs is not None:
-                # the requirement is checked after the last assignment of the
-                # scan, which is the earlier rung when the coil is not energised
-                notes.append('%s: no requirement for %s (its last rung is a %s coil and an '
-                             'earlier rung also writes it)' % (pou.name, x, kind))
-                order.remove(key)
         for key in order:
             x, rhs, kind = found[key]
             if rhs is None:

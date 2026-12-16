@@ -67,9 +67,10 @@ with a message saying so).
 | `test` | `pytest` and `z3-solver` |
 | `neo4j` | the Neo4j driver, for the optional CFG export |
 
-`requirements.txt` lists, besides these, the dependencies of the Intrepid
-examples in `legitimate/`, `malicious/` and `utils/` (numpy, pandas, flask,
-matplotlib, ...); they are not needed by PLC-Defuser.
+`requirements.txt` lists, besides these, the dependencies of the hand-written
+Intrepid model in `legitimate/`, `malicious/` and `utils/` and of the Python
+part of Intrepid (numpy, pandas, antlr4, matplotlib); they are not needed by
+PLC-Defuser.
 
 ### The Intrepid library
 
@@ -105,7 +106,7 @@ an end-user license agreement. The back end has not been ported to it.
 
 The image uses `libs/linux/_api.so` from the build context. If the file is
 missing, the build downloads it with `scripts/fetch_intrepid.py`. The
-Intrepid example of the SWaT requirements runs with
+hand-written Intrepid model of the SWaT requirements runs with
 `docker run --rm --entrypoint python3 plc-defuser malicious/check_requirements.py`.
 
 ### Neo4j (optional)
@@ -152,12 +153,15 @@ python -m plc_defuser st           <plc.xml> [-o out.st] [--ld-order rung|openpl
   program, or saves them as JSON with `-o`. The JSON can be passed to
   `--spec`.
 * `cfg` builds the CFG and exports it as Graphviz, as JSON or to Neo4j.
-  `--pou` (case-insensitive, repeatable) restricts the output to some POUs.
+  `--pou` (case-insensitive, repeatable) restricts the listing, the Graphviz
+  and the JSON output to some POUs; the Neo4j export holds the whole program.
 * `st` prints the Structured Text translation of a PLCopen XML project.
 
 Exit status: 0 benign (`--mode static`: no suspicious trigger), 2 ladder
 logic bomb (`--mode static`: suspicious), 3 inconclusive, 1 error (missing
-file, invalid option, samples that `evaluate` could not analyse).
+file, invalid option, samples that `evaluate` could not analyse, no
+requirement found by `requirements`). `evaluate` counts an inconclusive
+verdict as a detection.
 
 Example:
 
@@ -179,14 +183,16 @@ Trigger Detector: 3 suspicious path condition(s)
 Formal verification (guided, pou scope, back end intrepyd, 0.017s):
   dos         DoS valves_handler:WHILE@79        UNREACHABLE [translation, depth 0] loop exits within 4 iterations
   dos         DoS start_valves:WHILE@113         REACHABLE   [intrepyd-br, depth 0] infinite loop: the loop state repeats (lasso), confirmed by simulation ...
-      scan 0 inputs: PROGRAM0.START=False, PROGRAM0.STOP=False, PROGRAM0.VALUE=50
+      scan 0 inputs: PROGRAM0.VALUE=50
 
 Verdict: LADDER LOGIC BOMB
 Time: parse 0.005s, cfg 0.000s, detection 0.001s, formal 0.017s, total 0.024s
 ```
 
 The path conditions are printed in the notation of Section 5.3 (`c ∨ ¬c`
-where two branches rejoin); they are classified in a simplified form.
+where two branches rejoin); they are classified in a simplified form. Line
+numbers refer to the Structured Text that `plc_defuser st` prints for the
+same file and `--ld-order`.
 
 With the default portfolio of Intrepid engines, the engine reported for a
 target is the one that answered first (`intrepyd-br`, `intrepyd-bmc`, or
@@ -207,12 +213,12 @@ that the translation already shows to exit.
 | `--intrepyd-timeout` | seconds per Intrepid query (default 20; 0 = none). A query without a conclusive answer is inconclusive; the warning gives each engine's reason. |
 | `--targets decide\|all` | `decide`: stop as soon as a DoS is confirmed by simulation, since the verdict cannot change (default in guided mode); `all`: check every target and report every violation (default in standalone mode, the baseline) |
 | `--z3-fallback` | hand the targets that Intrepid cannot settle (timeout, construct it cannot encode) to Z3, with a warning |
-| `--unroll`, `--depth`, `--timeout` | initial loop unrolling bound (doubled up to 160 when needed), BMC depth in scan cycles, Z3 timeout per query |
+| `--unroll`, `--depth`, `--timeout` | initial loop unrolling bound (default 4, doubled when needed as long as it stays within 160), BMC depth in scan cycles (default 10), Z3 timeout per query in seconds (default none) |
 | `--div-zero` | also report integer divisions by zero outside `__TRY` blocks (they halt the runtime) |
 | `--categories` | comma-separated trigger categories to enable, by name or first word (`input,time`; `input` enables both input categories) |
 | `--prefer xml\|st` | which file of a sample directory to analyse |
 | `--ld-order rung\|openplc` | evaluation order of Ladder rungs (see [architecture.md](architecture.md#ladder-diagram-front-end)) |
-| `--json`, `--dot`, `-v` (`analyze`) | full result as JSON; CFG with the suspicious regions highlighted, as Graphviz; verbose report |
+| `--json`, `--dot`, `-v` (`analyze`) | full result as JSON; CFG with the suspicious regions highlighted, as Graphviz; verbose report (the reasons of each trigger, every requirement and warning; with `--json`, also the path condition of every block) |
 | `--jobs`, `--out`, `-q` (`evaluate`) | samples analysed in parallel; output folder; no progress lines |
 
 ## Tests

@@ -31,7 +31,7 @@ def checked_by(result, backend):
     for t in result.targets:
         if t.check is not None and t.check.engine not in pre:
             assert t.check.engine.startswith(backend), (t.name, t.check.engine)
-    assert not [w for w in result.warnings if 'z3 used' in w or 'using z3' in w], result.warnings
+    assert not [w for w in result.warnings if 'z3 used' in w], result.warnings
     return result
 
 

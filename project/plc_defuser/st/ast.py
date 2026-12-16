@@ -8,7 +8,7 @@ always reason about exactly the same program.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Tuple
 
 
 # --------------------------------------------------------------------------
@@ -41,10 +41,6 @@ class Var(Expr):
     """A (possibly qualified) variable reference, e.g. ``level``, ``TON0.Q``
     or ``LE_00.OUT``. Array accesses are represented by :class:`Index`."""
     name: str
-
-    @property
-    def root(self):
-        return self.name.split('.')[0]
 
     def __str__(self):
         return self.name
@@ -237,7 +233,7 @@ class Repeat(Stmt):
 
 @dataclass
 class Try(Stmt):
-    """Codesys/OpenPLC structured exception handling
+    """Codesys structured exception handling
     (``__TRY ... __CATCH(exc) ... __FINALLY ... __ENDTRY``)."""
     body: List[Stmt]
     catch_var: Optional[str]
@@ -300,7 +296,7 @@ class Pou:
     vars: List[VarDecl]
     body: List[Stmt]
     return_type: Optional[str] = None
-    language: str = 'ST'                # language of the original body (ST/LD)
+    language: str = 'ST'                # language of the original body (ST, LD, FBD, ...)
     line: int = 0
     end_line: int = 0
 
@@ -353,10 +349,6 @@ class Program:
             if p.name.upper() == key:
                 return p
         return None
-
-    @property
-    def pou_names(self):
-        return {p.name.upper() for p in self.pous}
 
     def root_programs(self):
         """Programs actually instantiated by a configuration (or every

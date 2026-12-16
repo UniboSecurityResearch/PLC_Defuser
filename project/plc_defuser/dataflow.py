@@ -27,10 +27,8 @@ INPUT, TIME, STATE, ERROR, ENO = 'input', 'time', 'state', 'error', 'eno'
 
 TIME_TYPES = {'TIME', 'DATE', 'TOD', 'TIME_OF_DAY', 'DT', 'DATE_AND_TIME', 'LTIME'}
 REAL_TYPES = {'REAL', 'LREAL'}
-BOOL_TYPES = {'BOOL'}
 
-from .stdlib import (TIMER_FBS, COUNTER_FBS, LATCH_FBS, EDGE_FBS, STANDARD_FBS,
-                     STD_FB_MEMBERS)
+from .stdlib import TIMER_FBS, COUNTER_FBS, LATCH_FBS, STD_FB_MEMBERS
 
 
 def _assigns(pou, name):
@@ -135,9 +133,6 @@ class PouInfo:
 
     def is_real(self, e):
         return self.expr_type(e) in REAL_TYPES
-
-    def is_bool(self, e):
-        return self.expr_type(e) in BOOL_TYPES
 
     # ----------------------------------------------------------------- tags
     def _add(self, name, tags):
@@ -336,9 +331,10 @@ class PouInfo:
         return uses, defs
 
     def _state_from_liveness(self):
-        """A local (or FB output) is state when its value at the beginning
-        of the scan can be observed, i.e. it is live at the entry block and
-        the POU itself writes it (otherwise it is a constant parameter)."""
+        """A local, output, external or global variable is state when its
+        value at the beginning of the scan can be observed, i.e. it is live
+        at the entry block and the POU itself writes it (otherwise it is a
+        constant parameter)."""
         if self.pou.kind == 'FUNCTION':
             return
         cfg = self.cfg

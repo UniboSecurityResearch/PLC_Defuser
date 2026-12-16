@@ -17,11 +17,14 @@
 
 # PLC-Defuser
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.14014820.svg)](https://doi.org/10.5281/zenodo.14014820)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.14014819.svg)](https://doi.org/10.5281/zenodo.14014819)
 
 Code and datasets of the paper *PLC-Defuser: Detecting hidden Ladder Logic
 Bombs in PLCs via Control Flow Graph and model checking* (Computers &
-Security 169, 2026, 104983).
+Security 169, 2026, 104983). The version of the paper is
+[v1.0.0](https://github.com/UniboSecurityResearch/PLC_Defuser/tree/v1.0.0)
+([10.5281/zenodo.14014820](https://doi.org/10.5281/zenodo.14014820)); the
+DOI above always resolves to the latest version.
 
 PLC-Defuser checks a PLC program before it is loaded on the PLC. A static
 stage builds the control flow graph of every POU and flags the path
@@ -45,7 +48,7 @@ program.
 | `project/docs/` | [documentation](project/docs/README.md) |
 | `project/tests/` | tests |
 | `project/libs/linux/` | native library of the Intrepid model checker (intrepyd 0.11.0, BSD 3-Clause) |
-| `project/intrepyd/`, `legitimate/`, `malicious/`, `utils/` | the Python part of Intrepid, and the original Intrepid model of the SWaT program and of its requirements |
+| `project/intrepyd/`, `legitimate/`, `malicious/`, `utils/` | the Python part of Intrepid, and a hand-written Intrepid model of the SWaT program and of its requirements |
 
 ## Quick start
 

@@ -14,9 +14,9 @@
 | Requirements (Sec. 5.5, App. C) | `formal/extraction.py` (rung invariants of the legitimate ladder code), `formal/requirements.py`; `specs/swat.json` holds the twelve of Section 5.5 and Appendix C |
 | Pipeline, CLI, dataset evaluation | `pipeline.py`, `cli.py`, `evaluate.py`, `report.py` |
 
-The original Intrepid examples of the SWaT requirements are still in
-`legitimate/`, `malicious/` and `utils/`; `intrepyd/` holds the Python part of
-Intrepid used by the back end.
+`legitimate/`, `malicious/` and `utils/` hold a hand-written Intrepid model
+of the SWaT program and of its requirements; `intrepyd/` holds the Python
+part of Intrepid used by the back end.
 
 ## Ladder Diagram front end
 
@@ -36,9 +36,9 @@ ST, the way OpenPLC Editor's code generator (`PLCGenerator.py`) does:
   END_IF;` (`inOutVariable` uses its `negatedIn/Out`, `edgeIn/Out`,
   `storageIn` attributes);
 * connectors and continuations, FB instances with `EN`/`ENO` and the
-  `executionOrderId` of FBD bodies are supported; a function block call
-  with an unconnected input names its arguments, so the others keep their
-  place;
+  `executionOrderId` of FBD bodies are supported; a function call with an
+  unconnected input (or with `EN`/`ENO`) names its arguments, so the
+  others keep their place;
 * a contact with nothing connected on its left gets no power flow (FALSE),
   with a warning; `jump`, `label` and `return` elements are not translated,
   with a warning.
@@ -64,19 +64,19 @@ Rung order (`--ld-order`):
 The translation was checked against the `.st` files of the 600 dataset
 samples, which OpenPLC Editor generated from the same `plc.xml`:
 
-* statement by statement: all 2880 LD POUs translate to the statements of
-  the `.st` file in `openplc` order, 2876 in `rung` order (the other 4 have
-  a coil in the middle of a rung), and every `_TMP_` temporary has the type
-  OpenPLC gives it;
+* statement by statement (up to the order of the operands of `AND`/`OR`):
+  in both orders, all 2880 LD POUs translate to the statements of the `.st`
+  file. In the order of the `.st` file, they match in `rung` order (all of
+  GRFICS, whose `.st` files come from the older editor, and 169 SWaT POUs)
+  or in `openplc` order (731 SWaT and 60 Water tank POUs). Every `_TMP_`
+  temporary has the type OpenPLC gives it;
 * by co-simulation (random inputs around the program constants, several scan
   cycles, all variables compared after every scan), all 600 samples behave
-  identically. SWaT: 47 samples in both orders, 41 only in `rung` order, 212
-  only in `openplc` order. GRFICS: `rung` order (its `.st` files come from
-  the older editor). Water tank: 30 samples in both orders, the other 30
-  only in `openplc` order.
+  identically in at least one of the two orders (GRFICS in `rung` order).
 
-The datasets contain plain and negated contacts and coils, function and
-function block calls, but no edge contacts, set/reset coils or connectors.
+The datasets contain plain and negated contacts, plain coils, function and
+function block calls, but no negated, edge or set/reset coils, edge
+contacts or connectors.
 `tests/test_plcopen_ld.py` covers those on synthetic networks, both on the
 generated ST and on their behaviour over several scans. `F_TRIG` follows
 matiec (OpenPLC's compiler): no pulse on the first scan.
@@ -85,18 +85,19 @@ matiec (OpenPLC's compiler): no pulse on the first scan.
 
 `st/lexer.py` and `st/parser.py` parse IEC 61131-3 Structured Text as
 matiec, OpenPLC's compiler, accepts it: programs, function blocks and
-functions, every declaration section, located variables (`AT %IX0.0`),
-arrays, `TYPE` sections (skipped), `IF/CASE/FOR/WHILE/REPEAT`, `EXIT`,
-`CONTINUE`, `RETURN`, function and function block calls with positional,
-named (`:=`), output (`=>`) and negated output (`NOT Q => x`) arguments,
-`EN`/`ENO`, typed, based and time literals (`T#1h2m3s4ms`, signed), and
-the Codesys `__TRY/__CATCH/__ENDTRY` exception handling (Fig. 10). Operator precedence follows
-IEC 61131-3 (`NOT` binds tighter than comparisons, `AND` tighter than `XOR`
-tighter than `OR`). Syntax errors and malformed literals (`2#102`, `T#5.5`)
-are reported as warnings and the parser resumes at the next statement, so a
-broken POU does not hide the others. OpenPLC's `(*DBG: … *)` lines are
-dropped before tokenising. Expressions are printed back with the
-parentheses that keep their structure (`a - (b + c)`).
+functions, their declaration sections, located variables (`AT %IX0.0`),
+arrays, subranges (as their base type), `TYPE` sections (skipped),
+`IF/CASE/FOR/WHILE/REPEAT`, `EXIT`, `CONTINUE`, `RETURN`, function and
+function block calls with positional, named (`:=`), output (`=>`) and
+negated output (`NOT Q => x`) arguments, `EN`/`ENO`, typed, based and time
+literals (`T#1h2m3s4ms`, signed), and the Codesys `__TRY/__CATCH/__ENDTRY`
+exception handling (Fig. 10). Operator precedence follows IEC 61131-3 (`NOT`
+binds tighter than comparisons, `AND` tighter than `XOR` tighter than `OR`).
+Syntax errors and malformed literals (`2#102`, `T#5.5`) are reported as
+warnings and the parser resumes at the next statement, so a broken POU does
+not hide the others. OpenPLC's `(*DBG: … *)` lines are dropped before
+tokenising. Expressions are printed back with the parentheses that keep
+their structure (`a - (b + c)`).
 
 ## CFG builder
 

@@ -1,6 +1,6 @@
 from plc_defuser.st import parse_program
 from plc_defuser.st import ast as A
-from plc_defuser.cfg import build_cfg, DECISION
+from plc_defuser.cfg import build_cfg
 from plc_defuser.triggers import detect, path_conditions, formula_str
 
 from programs import LOOP_BOMB, LEGIT_LE, TRY_BOMB, TIMER_BOMB, LATCH

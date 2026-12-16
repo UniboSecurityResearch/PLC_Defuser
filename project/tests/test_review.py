@@ -1,6 +1,6 @@
-"""Regression tests for bugs found by the review of the code: each program
-hides a ladder logic bomb (or a requirement violation) that an earlier
-version missed, or exercises a corner of the semantics."""
+"""Regression tests: each program hides a ladder logic bomb (or a
+requirement violation) in a corner case of the analysis, or exercises a
+corner of the semantics."""
 
 import os
 
@@ -482,7 +482,8 @@ END_PROGRAM
         assert r is not None and r.result == R
     ts = build_transition_system(parse_program(IN_OUT_PARAMETER))
     hang = list(ts.hangs.values())[0]
-    r = intrepyd_backend.IntrepydChecker(ts, 'bmc').check(hang, 10, 'hang')
+    with intrepyd_backend._workdir():           # trace.cpp goes there
+        r = intrepyd_backend.IntrepydChecker(ts, 'bmc').check(hang, 10, 'hang')
     assert r.result == R and r.depth == 2
 
 
@@ -495,3 +496,133 @@ def test_intrepid_processes_leave_no_files_and_need_no_timeout(tmp_path, monkeyp
     assert r.verdict == 'LLB'
     assert not [p for p in tmp_path.iterdir() if p.name.startswith('plc_defuser_intrepid_')
                 and any(p.iterdir())]
+
+
+# ------------------------------------------------- replay, requirements, FBs
+
+IDLE_PROGRAM_WRITES_GLOBAL = """
+PROGRAM runner
+VAR_EXTERNAL g : INT; END_VAR
+VAR i : INT; END_VAR
+g := g + 1;
+i := 0;
+IF g = 3 THEN
+  WHILE i < 4 DO i := 0; END_WHILE;
+END_IF;
+END_PROGRAM
+PROGRAM idle
+VAR_EXTERNAL g : INT; END_VAR
+g := 0;
+END_PROGRAM
+CONFIGURATION C
+  VAR_GLOBAL g : INT; END_VAR
+  RESOURCE R ON PLC
+    TASK t(INTERVAL := T#20ms, PRIORITY := 0);
+    PROGRAM r WITH t : runner;
+  END_RESOURCE
+END_CONFIGURATION
+"""
+
+
+def test_replay_models_the_same_pous(backend):
+    # idle is never executed: the replay of the whole configuration must not
+    # turn the global it writes into a free input
+    assert run(IDLE_PROGRAM_WRITES_GLOBAL, backend=backend, mode='standalone').verdict == 'LLB'
+
+
+def _set_coil(body, formula):
+    src = ('PROGRAM main\nVAR_INPUT a : BOOL; b : BOOL; END_VAR\nVAR s : BOOL; END_VAR\n'
+           '%s\nEND_PROGRAM\n%s' % (body, CONF))
+    return src, [Requirement('R1', 'main', formula, expr=parse_expression(formula))]
+
+
+@pytest.mark.parametrize('body', [
+    'IF a THEN s := TRUE; END_IF;\na := b;',         # a later rung writes the condition
+    's := b;\nIF a THEN s := TRUE; END_IF;',         # an earlier rung writes s
+], ids=['later-condition', 'earlier-rung'])
+def test_set_coil_is_checked_where_it_runs(body, backend):
+    src, req = _set_coil(body, 's = (a OR pre(s))')
+    assert run(src, backend=backend, mode='standalone', spec=req).verdict == 'BENIGN'
+
+
+def test_reset_after_set_violates_the_set_coil(backend):
+    src, req = _set_coil('IF a THEN s := TRUE; END_IF;\nIF b THEN s := FALSE; END_IF;',
+                         's = (a OR pre(s))')
+    assert run(src, backend=backend, mode='standalone', spec=req).verdict == 'LLB'
+
+
+@pytest.mark.parametrize('formula', ['pump = ABS(level)', 'pump = pre(level)'])
+def test_requirement_that_cannot_be_encoded_is_inconclusive(formula):
+    src = ('PROGRAM main\nVAR_INPUT level : INT; END_VAR\nVAR pump : INT; END_VAR\n'
+           'pump := level;\nEND_PROGRAM\n' + CONF)
+    req = [Requirement('R1', 'main', formula, expr=parse_expression(formula))]
+    res = run(src, mode='standalone', spec=req)
+    assert res.verdict == 'UNKNOWN'
+    assert any(w.startswith('requirement R1 cannot be checked: ') for w in res.warnings)
+
+
+def test_requirements_of_programs_outside_the_model_are_reported():
+    src = 'PROGRAM main\nVAR pump : BOOL; END_VAR\npump := TRUE;\nEND_PROGRAM\n' + CONF
+    req = [Requirement('R1', 'PLC1', 'low = TRUE', expr=parse_expression('low = TRUE'))]
+    res = run(src, mode='standalone', spec=req)
+    assert any('not checked: PLC1' in w for w in res.warnings)
+
+
+def test_ctud_ignores_simultaneous_edges_at_its_limits():
+    src = """
+PROGRAM main
+VAR c : CTUD; cv : INT; END_VAR
+c(CU := TRUE, CD := TRUE, R := FALSE, LD := FALSE, PV := 10);
+cv := c.CV;
+END_PROGRAM
+"""
+    for start in (32767, -32768):
+        res = simulate(parse_program(src), [{}], init_state={'MAIN.C.CV': start})
+        assert res[0].values['MAIN.CV'] == start
+
+
+def test_sel_of_literals_stays_in_the_target_type(backend):
+    src = """
+PROGRAM main
+VAR_INPUT g : BOOL; level : INT; END_VAR
+VAR y : INT; i : INT; END_VAR
+y := SEL(g, 0, 1);
+i := 0;
+IF level = 75 THEN
+  WHILE i < 4 DO i := y; END_WHILE;
+END_IF;
+END_PROGRAM
+"""
+    assert run(src, backend=backend).verdict == 'LLB'       # Intrepid has no 64-bit sort
+
+
+def test_signed_zeros_are_distinct_constants():
+    from plc_defuser.formal.terms import TermManager, F32
+    tm = TermManager()
+    assert tm.const(-0.0, F32) is not tm.const(0.0, F32)
+    assert tm.div(tm.const(1.0, F32), tm.const(0.0, F32)).val == float('inf')
+
+
+def test_unrolling_bound_must_be_positive():
+    with pytest.raises(ValueError):
+        run(WHILE_CONDITION, unroll=0)
+
+
+def test_mixed_signedness_model_agrees_with_simulation(backend):
+    # UINT and INT are compared in DINT: 40000 > 0 holds in the model as in
+    # the replay
+    src = """
+PROGRAM main
+VAR_INPUT u : UINT; i : INT; END_VAR
+VAR x : BOOL; k : INT; END_VAR
+x := u > i;
+k := 0;
+IF x AND i = 0 AND u = 40000 THEN
+  WHILE k < 4 DO k := 0; END_WHILE;
+END_IF;
+END_PROGRAM
+"""
+    assert run(src, backend=backend).verdict == 'LLB'
+    v = simulate(parse_program(src.replace('WHILE k < 4 DO k := 0; END_WHILE;', '')),
+                 [{'MAIN.U': 40000, 'MAIN.I': 0}])[-1].values
+    assert v['MAIN.X'] is True

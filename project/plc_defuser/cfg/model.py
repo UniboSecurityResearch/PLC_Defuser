@@ -31,7 +31,8 @@ class Block:
     variables: List[A.VarDecl] = field(default_factory=list)   # entry block attributes
     first_line: int = 0
     last_line: int = 0
-    node: Optional[A.Stmt] = None        # AST node of a decision block
+    node: Optional[A.Stmt] = None        # AST node of a decision block (and of the
+                                         # initialisation block of a FOR)
 
     @property
     def index(self):
@@ -140,24 +141,11 @@ class PouCFG:
                 if indeg[e.dst] == 0:
                     ready.append(e.dst)
             ready.sort(key=lambda x: self.blocks[x].index)
-        # unreachable leftovers (dead code after EXIT/RETURN)
+        # blocks on a cycle of forward edges, which the builder never creates
         for b in sorted(self.blocks, key=lambda x: self.blocks[x].index):
             if b not in seen:
                 order.append(b)
         return order
-
-    def reachable_from(self, bid, include_back=False):
-        out = set()
-        stack = [bid]
-        while stack:
-            b = stack.pop()
-            if b in out:
-                continue
-            out.add(b)
-            for e in self.succ(b):
-                if include_back or not e.back:
-                    stack.append(e.dst)
-        return out
 
     def decision_blocks(self):
         return [b for b in self.blocks.values() if b.kind == DECISION]
@@ -192,15 +180,6 @@ class ProgramCFG:
 
     def __getitem__(self, name):
         return self.pous[name]
-
-    def block(self, bid):
-        for cfg in self.pous.values():
-            if bid in cfg.blocks:
-                return cfg, cfg.blocks[bid]
-        raise KeyError(bid)
-
-    def callers_of(self, pou_name):
-        return [c for c in self.calls if c[2].upper() == pou_name.upper()]
 
     def stats(self):
         nb = sum(len(c.blocks) for c in self)

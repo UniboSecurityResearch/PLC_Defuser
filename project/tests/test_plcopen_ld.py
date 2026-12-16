@@ -1,10 +1,11 @@
 """PLCopen XML Ladder Diagram front-end on synthetic networks.
 
-The public datasets only use plain and negated contacts, coils, functions and
-function blocks, so the remaining LD elements of IEC 61131-3 (transition-sensing
-contacts and coils, set/reset coils, connectors and continuations) are tested
-here, both on the ST they translate to and on their behaviour over several
-scan cycles.
+The public datasets only use plain and negated contacts, plain coils,
+functions and function blocks, so the remaining LD elements of IEC 61131-3
+(negated, transition-sensing and set/reset coils, transition-sensing
+contacts, connectors and continuations, a coil in the middle of a rung) are
+tested here, both on the ST they translate to and on their behaviour over
+several scan cycles.
 """
 
 import pytest
@@ -204,9 +205,8 @@ def test_eno_guard_only_when_en_is_wired(tmp_path):
 
 @pytest.fixture
 def coil_in_rung(tmp_path):
-    """a -|/|- ... -(/)- m -( )- q with a parallel seal-in branch on q:
-    ((NOT a AND b) OR q) -(/)- m -( )- q, the pattern of the
-    'substitutes_contact_coil' samples of the SWaT dataset."""
+    """A coil in the middle of a rung, with a parallel seal-in branch on q:
+    ((NOT a AND b) OR q) -(/)- m -( )- q."""
     return project(tmp_path, [('a', 'BOOL'), ('b', 'BOOL')], [('m', 'BOOL'), ('q', 'BOOL')], [
         rail(1), contact(2, 'a', 1, 50, 20, negated=True), contact(3, 'b', 2, 100, 20),
         contact(4, 'q', 1, 100, 60), coil(5, 'm', [3, 4], 200, 20, negated=True),
@@ -238,3 +238,23 @@ def test_rung_order(tmp_path):
     assert body_lines(path, 'openplc') == ['y := x;', 'x := a;']
     assert [r.values['MAIN.Y'] for r in run(path, [dict(a=True)], 'rung')] == [True]
     assert [r.values['MAIN.Y'] for r in run(path, [dict(a=True)], 'openplc')] == [False]
+
+
+def test_selector_does_not_type_the_result(tmp_path):
+    # SEL(g, x, 300) is an INT, like its IN0/IN1 (G is BOOL)
+    path = project(tmp_path, [('g', 'BOOL'), ('x', 'INT')], [('y', 'INT')], [
+        invar(2, 'g', 50, 20), invar(3, 'x', 50, 40), invar(4, '300', 50, 60),
+        block(5, 'SEL', [('G', 2), ('IN0', 3), ('IN1', 4)], ['OUT'], 120, 20),
+        outvar(6, 'y', (5, 'OUT'), 250, 20)])
+    assert '_TMP_SEL5_OUT : INT;' in plcopen_to_st(path)[0]
+    res = run(path, [dict(g=True, x=5), dict(g=False, x=5)])
+    assert [r.values['MAIN.Y'] for r in res] == [300, 5]
+
+
+def test_not_block_with_en_and_eno(tmp_path):
+    path = project(tmp_path, [('en', 'BOOL'), ('x', 'BOOL')], [('y', 'BOOL')], [
+        rail(1), contact(2, 'en', 1, 50, 20), invar(3, 'x', 50, 60),
+        block(5, 'NOT', [('EN', 2), ('IN', 3)], ['ENO', 'OUT'], 120, 20),
+        outvar(6, 'y', (5, 'OUT'), 250, 40)])
+    assert not load_program(path).warnings
+    assert [r.values['MAIN.Y'] for r in run(path, [dict(en=True, x=False)])] == [True]

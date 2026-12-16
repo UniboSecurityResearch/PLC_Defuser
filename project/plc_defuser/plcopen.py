@@ -9,9 +9,11 @@ project into an equivalent Structured Text compilation unit:
 * LD (and FBD) bodies are translated into ST following the same strategy as
   the Beremiz/OpenPLC code generator: contacts in series become ``AND``,
   parallel branches become ``OR``, functions are evaluated into ``_TMP_``
-  temporaries, FB outputs are guarded by ``IF inst.ENO THEN``; the rungs
-  are evaluated from top to bottom as described in Section 5.4
-  (or in the order of the OpenPLC-generated ST, see ``LD_ORDERS``).
+  temporaries, an output variable fed by a block whose EN is wired is
+  written only when the block's ENO is TRUE (``IF inst.ENO THEN`` /
+  ``IF _TMP_<type><id>_ENO THEN``); the rungs are evaluated from top to
+  bottom as described in Section 5.4 (or in the order of the
+  OpenPLC-generated ST, see ``LD_ORDERS``).
 
 Working on a single ST representation lets the static analysis and the formal
 model share the same front-end, whatever the original language of each POU.
@@ -27,7 +29,6 @@ from .st.parser import parse_expression, ParseError
 NAMESPACES = ['http://www.plcopen.org/xml/tc6_0201',
               'http://www.plcopen.org/xml/tc6_0200',
               'http://www.plcopen.org/xml/tc6.0201']
-XHTML = '{http://www.w3.org/1999/xhtml}'
 
 VAR_SECTIONS = [('inputVars', 'VAR_INPUT'), ('outputVars', 'VAR_OUTPUT'),
                 ('inOutVars', 'VAR_IN_OUT'), ('externalVars', 'VAR_EXTERNAL'),
@@ -36,22 +37,24 @@ VAR_SECTIONS = [('inputVars', 'VAR_INPUT'), ('outputVars', 'VAR_OUTPUT'),
 
 COMPARISON_FUNCTIONS = {'GT', 'GE', 'EQ', 'LE', 'LT', 'NE'}
 
-# Evaluation order of LD networks:
+# Evaluation order of LD networks (in both, the elements with an
+# executionOrderId come first, in that order):
 #  * 'rung' (Section 5.4 and IEC 61131-3): the network is split into
 #    rungs (connected components); rungs are evaluated from the highest to the
 #    lowest, the outputs of a rung from top to bottom and left to right;
-#  * 'openplc': the ST that OpenPLC Editor generates and the PLC runs:
-#    elements with an executionOrderId first, then outputs and blocks sorted
-#    by position (SortInstances), with the editor's quirks (a coil inside a
-#    path turns the parallel branches before it into a series). The current
-#    OpenPLC Editor keeps the document order (its SortInstances compares
-#    with operator.eq), older versions sort by position like 'rung': the
-#    .st files of the public datasets come from both.
+#  * 'openplc': the ST that the current OpenPLC Editor generates and the PLC
+#    runs: outputs, then blocks, in the order of its SortInstances, which
+#    compares positions with operator.eq and so keeps the document order,
+#    with the editor's quirks (a coil inside a path turns the parallel
+#    branches before it into a series). Older versions of the editor sorted
+#    by position, like 'rung': the .st files of the public datasets come
+#    from both.
 LD_ORDERS = ('rung', 'openplc')
-BOOL_FUNCTIONS = COMPARISON_FUNCTIONS | {'AND', 'OR', 'XOR', 'NOT'}
+BOOL_FUNCTIONS = {'AND', 'OR', 'XOR', 'NOT'}       # BOOL, or bitwise on ANY_BIT inputs
+SELECTORS = {'SEL': 'G', 'MUX': 'K'}               # the selector does not give the type
 
 
-class PLCopenError(Exception):
+class PLCopenError(ValueError):
     pass
 
 
@@ -186,8 +189,9 @@ class LDConverter:
             return None
         if any(isinstance(t, A.Const) and t.value is True for t in terms):
             return A.TRUE
-        # Beremiz sorts parallel paths: single contacts (alphabetically) first,
-        # then series branches
+        # parallel paths: single contacts (alphabetically) first, then series
+        # branches, as OpenPLC Editor usually orders them; the order of the
+        # OR operands does not change the value
         terms.sort(key=lambda t: (0 if isinstance(t, (A.Var, A.UnOp)) else 1, str(t)))
         expr = terms[0]
         for t in terms[1:]:
@@ -345,17 +349,17 @@ class LDConverter:
         tn = type_name.upper()
         if param == 'ENO':
             return 'BOOL'
-        if tn in BOOL_FUNCTIONS:
+        if tn in COMPARISON_FUNCTIONS:
             return 'BOOL'
         m = re.match(r'.*_TO_(\w+)$', tn)
         if m:
             return m.group(1)
         if tn in self.pou_kinds:
-            kind, ret = self.pou_kinds[tn]
+            _, ret = self.pou_kinds[tn]
             if ret:
                 return ret
         for name, e in args:
-            if name in ('EN',):
+            if name == 'EN' or name == SELECTORS.get(tn):
                 continue
             if isinstance(e, A.Var) and e.name.upper() in self.var_types:
                 return self.var_types[e.name.upper()]
@@ -367,6 +371,8 @@ class LDConverter:
                     return t
             if isinstance(e, A.Const) and e.type == 'ANY_REAL':
                 return 'REAL'
+        if tn in BOOL_FUNCTIONS:                # inputs are contacts or literals
+            return 'BOOL'
         # e.g. MOVE of a literal: the type of the destination, as OpenPLC infers it
         return (el is not None and self.destination_type(el, param)) or 'DINT'
 
@@ -391,7 +397,6 @@ class LDConverter:
             # FBD style call without EN/ENO: positional arguments (formal ones
             # when an input is unconnected, so that the others keep their place)
             arg_txt = ', '.join(str(e) for _, e in args)
-            outs = [o for o in outs if o != 'ENO']
         out_bindings = []
         for o in outs:
             if o == 'OUT':
@@ -417,6 +422,8 @@ class LDConverter:
         el = self.elements.get(conn.get('refLocalId'))
         if el is None or self.tag(el) != 'block' or not self.en_connected(el):
             return None
+        if not el.get('instanceName') and 'ENO' not in self.block_outputs(el):
+            return None                         # a function without an ENO pin
         return self.block_output_name(el, 'ENO')
 
     def en_connected(self, el):

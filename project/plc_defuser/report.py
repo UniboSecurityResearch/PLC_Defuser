@@ -1,6 +1,5 @@
 """Human-readable report of an analysis."""
 
-from .st import ast as A
 from .formal.engine import REACHABLE, UNREACHABLE
 from .triggers import formula_str
 
@@ -73,15 +72,3 @@ def format_report(res, verbose=False):
     out.append('Time: %s' % ', '.join('%s %.3fs' % (k, v) for k, v in tm.items()))
     return '\n'.join(out)
 
-
-def format_st(program):
-    """Pretty listing of the parsed POUs (used by ``plc_defuser st``)."""
-    lines = []
-    for pou in program.pous:
-        lines.append('%s %s' % (pou.kind, pou.name))
-        for v in pou.vars:
-            lines.append('  %s %s : %s%s' % (v.klass, v.name, v.type,
-                                            '' if v.init is None else ' := %s' % v.init))
-        for s in A.walk_stmts(pou.body):
-            lines.append('  L%-4d %s' % (s.line, A.stmt_to_str(s)))
-    return '\n'.join(lines)

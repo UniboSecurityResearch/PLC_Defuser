@@ -35,6 +35,13 @@ def _ld_order(p):
                         'or as the current OpenPLC Editor generates them (openplc)')
 
 
+def _positive_int(text):
+    n = int(text)
+    if n < 1:
+        raise argparse.ArgumentTypeError('must be at least 1')
+    return n
+
+
 def _formal_opts(p):
     p.add_argument('--spec', help='requirements, checked by the standalone verification: '
                                   '"benign" (the rung invariants of the benign version of each '
@@ -51,8 +58,10 @@ def _formal_opts(p):
                    help='standalone verification: the whole configuration as one model '
                         '(program, default) or each POU '
                         'containing a loop on its own (pou)')
-    p.add_argument('--unroll', type=int, default=4, help='initial loop unrolling bound')
-    p.add_argument('--depth', type=int, default=10, help='BMC depth (scan cycles)')
+    p.add_argument('--unroll', type=_positive_int, default=4,
+                   help='initial loop unrolling bound (default 4, doubled when needed '
+                        'within 160)')
+    p.add_argument('--depth', type=int, default=10, help='BMC depth (scan cycles, default 10)')
     p.add_argument('--div-zero', action='store_true',
                    help='also report integer divisions by zero outside __TRY blocks')
     p.add_argument('--fault-model', choices=['environment', 'code'], default='environment',
@@ -230,8 +239,8 @@ class _ArgumentParser(argparse.ArgumentParser):
 
 def main(argv=None):
     ap = _ArgumentParser(prog='plc_defuser',
-                                 description='PLC-Defuser: detection of Ladder Logic Bombs by '
-                                             'static analysis and formal verification')
+                         description='PLC-Defuser: detection of Ladder Logic Bombs by '
+                                     'static analysis and formal verification')
     ap.add_argument('--version', action='version', version='%(prog)s ' + __version__)
     sub = ap.add_subparsers(dest='cmd', required=True)
 
@@ -245,7 +254,8 @@ def main(argv=None):
     _formal_opts(p)
     p.add_argument('--json', help='write the full result as JSON')
     p.add_argument('--dot', help='write the CFG (suspicious regions highlighted) as Graphviz')
-    p.add_argument('-v', '--verbose', action='store_true')
+    p.add_argument('-v', '--verbose', action='store_true',
+                   help='verbose report; with --json, also the path condition of every block')
     p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser('cfg', help='build and export the control flow graph')
@@ -292,7 +302,7 @@ def main(argv=None):
                  % intrepyd_backend.import_error())
     try:
         return a.func(a)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RuntimeError) as e:
         print('error: %s' % e, file=sys.stderr)
         return 1
 

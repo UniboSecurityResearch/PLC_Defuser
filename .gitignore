@@ -411,3 +411,6 @@ dist/
 project/results/
 # API trace that the Intrepid native library writes into its working directory
 trace.cpp
+
+# macOS
+.DS_Store

@@ -27,8 +27,8 @@ def resolve_input(path, prefer='xml'):
 
     In a sample directory the PLCopen ``plc.xml`` is analysed by default
     (Algorithms 1 and 2 take the PLCopen XML project as input);
-    ``prefer='st'`` selects the OpenPLC-generated ``.st`` instead. The two
-    are not always in sync in the public dataset (see :func:`load_program`)."""
+    ``prefer='st'`` selects the OpenPLC-generated ``.st`` instead. If the two
+    differ, :func:`load_program` names the differing POUs in a warning."""
     if os.path.isdir(path):
         xmls = _plcopen_files(path)
         sts = _st_files(path)
@@ -146,8 +146,8 @@ def _shape(stmts):
 
 
 def _declarations(pou):
-    # the temporaries of a Ladder translation (_TMP_*) are left out: their
-    # types are inferred differently by this front end and by OpenPLC
+    # the temporaries of a Ladder translation (_TMP_*) are left out: they are
+    # generated, not declared by the user
     return sorted((v.klass, v.name.upper(), re.sub(r'\s+', '', str(v.type)).upper(),
                    str(v.init)) for v in pou.vars if not v.name.upper().startswith('_TMP_'))
 
@@ -200,8 +200,9 @@ def _set_languages(program, xmls):
     """The language of each POU of an ST file: that of the PLCopen project
     it was generated from, if it sits next to it, as in the dataset samples.
     Otherwise OpenPLC-generated ST keeps LD programs recognisable through
-    the ``_TMP_<FN><id>_OUT`` temporaries (an LD program without function
-    blocks has none, and stays ST)."""
+    the ``_TMP_<FN><id>_OUT`` temporaries (an LD program that calls no
+    function, only contacts, coils and function block instances, has none,
+    and stays ST)."""
     langs = {}
     for xml in xmls:
         try:

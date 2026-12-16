@@ -27,7 +27,6 @@ def negate(e):
     if isinstance(e, A.UnOp) and e.op == 'NOT':
         return e.operand
     if isinstance(e, A.BinOp) and e.op in _NEG_CMP:
-        # "x = TRUE" -> "NOT x" reads better than "x <> TRUE"
         return A.BinOp(_NEG_CMP[e.op], e.left, e.right)
     return A.UnOp('NOT', e)
 
@@ -160,7 +159,7 @@ def _factor_or(disjuncts):
 
 
 def atoms(e):
-    """Atomic conditions (non AND/OR/NOT nodes) of a boolean formula."""
+    """Atomic conditions (non AND/OR/XOR/NOT nodes) of a boolean formula."""
     out = []
     stack = [e]
     while stack:

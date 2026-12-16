@@ -119,10 +119,6 @@ class Term:
     def is_const(self):
         return self.op == 'const'
 
-    @property
-    def is_sym(self):
-        return self.op == 'sym'
-
     def __repr__(self):
         return to_str(self)
 
@@ -131,9 +127,6 @@ class Term:
 
     def __eq__(self, other):
         return self is other
-
-
-_BOOL_OPS = {'not', 'and', 'or', 'xor', 'eq', 'lt', 'le'}
 
 
 class TermManager:
@@ -146,7 +139,9 @@ class TermManager:
         self.false = self._mk('const', (), BOOL, False)
 
     def _mk(self, op, args, sort, val=None):
-        key = (op, tuple(a.tid for a in args), sort, val)
+        # -0.0 == 0.0 in Python: the sign keeps the two float constants apart
+        sign = math.copysign(1.0, val) if isinstance(val, float) else None
+        key = (op, tuple(a.tid for a in args), sort, val, sign)
         t = self.table.get(key)
         if t is None:
             t = Term(op, tuple(args), sort, val, len(self.table))
@@ -229,9 +224,6 @@ class TermManager:
         if a is b:
             return self.false
         return self._mk('xor', (a, b), BOOL)
-
-    def implies(self, a, b):
-        return self.or_(self.not_(a), b)
 
     def ite(self, c, t, e):
         if c.is_const:
@@ -325,9 +317,11 @@ class TermManager:
         if a.is_const and b.is_const:
             return self.const(eval_arith(op, a.val, b.val, s), s)
         if op == 'add':
-            if _is_zero(a):
+            # for floats only -0.0 is neutral: (-0.0) + (+0.0) is +0.0
+            neutral = _is_zero if s.is_int else _is_negative_zero
+            if neutral(a):
                 return b
-            if _is_zero(b):
+            if neutral(b):
                 return a
         if op == 'sub' and _is_zero(b):
             return a
@@ -378,6 +372,9 @@ class TermManager:
         if a.op == 'cast' and a.args[0].sort == sort and a.sort.kind == sort.kind \
                 and a.sort.width >= sort.width:
             return a.args[0]
+        if a.op == 'ite' and a.args[1].is_const and a.args[2].is_const:
+            # a choice between constants (SEL(g, 0, 1)): cast the constants
+            return self.ite(a.args[0], self.cast(a.args[1], sort), self.cast(a.args[2], sort))
         return self._mk('cast', (a,), sort)
 
     def min_(self, a, b):
@@ -406,13 +403,20 @@ def _is_zero(t):
     return t.is_const and t.val == 0 and not (isinstance(t.val, float) and math.copysign(1, t.val) < 0)
 
 
+def _is_negative_zero(t):
+    return t.is_const and isinstance(t.val, float) and t.val == 0 \
+        and math.copysign(1, t.val) < 0
+
+
 def _is_one(t):
     return t.is_const and t.val == 1
 
 
 def common_sort(s1, s2, c1=False, c2=False):
     """Sort used to combine two operands: a literal adapts to the other
-    operand, floats win over integers, otherwise the wider integer."""
+    operand, floats win over integers, otherwise the wider integer; a signed
+    and an unsigned integer are combined in a signed integer that holds
+    every value of both (INT and UINT in DINT)."""
     if c1 and not c2 and not (s1.is_float and s2.is_int):
         return s2
     if c2 and not c1 and not (s2.is_float and s1.is_int):
@@ -424,6 +428,9 @@ def common_sort(s1, s2, c1=False, c2=False):
         return s2
     if s2.is_bool:
         return s1
+    if s1.signed != s2.signed:
+        u, s = (s2, s1) if s1.signed else (s1, s2)
+        return s if s.width > u.width else Sort('I', min(2 * u.width, 64), True)
     if s1.width != s2.width:
         return s1 if s1.width > s2.width else s2
     return s1 if s1.signed else s2
@@ -577,21 +584,6 @@ def to_str(t, limit=400):
     s = ''.join(out)
     return s if len(s) <= limit else s[:limit] + '...'
 
-
-def collect_syms(terms):
-    """Symbols occurring in ``terms``."""
-    seen = set()
-    out = {}
-    stack = list(terms)
-    while stack:
-        t = stack.pop()
-        if t.tid in seen:
-            continue
-        seen.add(t.tid)
-        if t.op == 'sym':
-            out[t.val] = t
-        stack.extend(t.args)
-    return out
 
 
 def dag_size(terms):

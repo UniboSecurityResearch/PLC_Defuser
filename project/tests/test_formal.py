@@ -3,7 +3,7 @@ import pytest
 from plc_defuser.st import parse_program
 from plc_defuser.cfg import build_cfg
 from plc_defuser.triggers import detect
-from plc_defuser.formal import verify, simulate, build_transition_system, intrepyd_backend
+from plc_defuser.formal import verify, simulate, intrepyd_backend
 from plc_defuser.formal.terms import TermManager, I16, U8, F32, evaluate
 from plc_defuser.formal.requirements import Requirement
 from plc_defuser.st.parser import parse_expression

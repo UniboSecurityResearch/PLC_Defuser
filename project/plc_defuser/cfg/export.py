@@ -1,19 +1,10 @@
-"""Exports of the in-memory CFG: JSON and Graphviz DOT."""
-
-import json
+"""Export of the in-memory CFG as Graphviz DOT (the JSON export is
+``ProgramCFG.to_dict``)."""
 
 from .model import ENTRY, DECISION, TERMINATION, CONDITIONAL
 
 _SHAPES = {ENTRY: 'invhouse', DECISION: 'diamond', TERMINATION: 'house'}
 _COLORS = {ENTRY: '#d5e8d4', DECISION: '#fff2cc', TERMINATION: '#f8cecc'}
-
-
-def to_json(pcfg, path=None, indent=2):
-    text = json.dumps(pcfg.to_dict(), indent=indent)
-    if path:
-        with open(path, 'w') as f:
-            f.write(text)
-    return text
 
 
 def _esc(text, limit=60):

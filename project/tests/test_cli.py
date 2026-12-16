@@ -16,14 +16,22 @@ needs_data = pytest.mark.skipif(not os.path.isdir(WATER), reason='dataset not av
 def test_exit_status(backend, capsys):
     mal = os.path.join(WATER, 'malicious', 'mexit')
     leg = os.path.join(WATER, 'legitimate', 'lexit')
-    assert main(['analyze', mal, '--spec', 'benign', '--backend', backend]) == 2
-    assert main(['analyze', leg, '--spec', 'benign', '--backend', backend]) == 0
+    assert main(['analyze', mal, '--backend', backend]) == 2
+    assert main(['analyze', leg, '--backend', backend]) == 0
+    standalone = ['--mode', 'standalone', '--spec', 'benign', '--backend', backend]
+    assert main(['analyze', mal] + standalone) == 2
+    assert main(['analyze', leg] + standalone) == 0
     assert main(['analyze', mal, '--mode', 'static']) == 2
     capsys.readouterr()
 
 
 def test_errors_exit_with_status_1(tmp_path, capsys):
     assert main(['analyze', str(tmp_path / 'missing.st'), '--backend', 'z3']) == 1
+    bad = tmp_path / 'plc.xml'
+    bad.write_text('<project><types></project>')
+    assert main(['analyze', str(bad), '--backend', 'z3']) == 1
+    assert main(['st', str(bad)]) == 1
+    assert 'malformed XML' in capsys.readouterr().err
     assert main(['evaluate', str(tmp_path / 'missing'), '--backend', 'z3']) == 1
     with pytest.raises(SystemExit) as e:
         main(['analyze', '--no-such-option'])

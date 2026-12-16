@@ -40,7 +40,7 @@ def test_time_literals():
 
 
 def test_parser_recovery():
-    # truncated keyword and ': =' found in the public dataset
+    # truncated POU keyword and ': =' (non-standard spellings accepted with a warning)
     src = """UNCTION_BLOCK F
   VAR_INPUT IN1 : INT; END_VAR
   VAR_OUTPUT OUT : INT; END_VAR
@@ -49,3 +49,16 @@ END_FUNCTION_BLOCK"""
     p = parse_program(src)
     assert p.pou('F') is not None
     assert isinstance(p.pou('F').body[0], A.Assign)
+
+
+def test_comments_do_not_nest_and_unknown_characters_are_skipped():
+    # matiec, as OpenPLC runs it, ends a comment at the first *)
+    p = parse_program("""PROGRAM main
+VAR x : INT; t : INT; r : INT (0..100); END_VAR
+(* see (*x *) x := 2;
+t := 2²;
+r := 3;
+END_PROGRAM""")
+    assert [A.stmt_to_str(s) for s in p.pous[0].body] == ['x := 2;', 'r := 3;']
+    assert [v.type for v in p.pous[0].vars] == ['INT', 'INT', 'INT']
+    assert len(p.warnings) == 1 and '²' in p.warnings[0]

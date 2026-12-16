@@ -4,7 +4,10 @@ from an unconstrained state used by the guided mode.
 
 Integers are bit-vectors of the declared width, REAL/LREAL are IEEE floating
 point numbers, so the encoding is bit-precise and matches the concrete
-semantics of :mod:`plc_defuser.formal.terms`.
+semantics of :mod:`plc_defuser.formal.terms`, with two exceptions: SMT-LIB
+leaves the conversion of an out-of-range float to an integer unspecified, so
+Z3 may pick any value there (an over-approximation), and REAL ``MOD``, which
+IEC 61131-3 defines only on integers, is computed with rounded operations.
 """
 
 import math

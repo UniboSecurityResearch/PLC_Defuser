@@ -5,8 +5,10 @@ Targets (negations of safety properties):
 
 * **DoS**: a loop is still running after the unrolled iterations
   (``loopTerminationValue`` never reached, Fig. 9);
-* **requirements**: violation of a functional requirement of the process
-  (optional specification, e.g. the bundled ``swat`` spec);
+* **requirements** (standalone verification only): violation of a
+  functional requirement of the process (``--spec``: the rung invariants of
+  the benign version, of another legitimate program, or a JSON
+  specification such as the bundled ``swat``);
 * **runtime faults** (optional): integer division by zero outside
   ``__TRY`` blocks, which halts the PLC runtime.
 
@@ -84,10 +86,6 @@ class VerificationResult:
     model: dict = field(default_factory=dict)
     warnings: List[str] = field(default_factory=list)
 
-    @property
-    def llb(self):
-        return self.verdict == LLB
-
     def to_dict(self):
         return {'source': self.source, 'mode': self.mode, 'verdict': self.verdict,
                 'backend': self.backend, 'time': self.time, 'model': self.model,
@@ -117,18 +115,22 @@ def _closure(names, callees):
 
 class Verifier:
     def __init__(self, program, pcfg, backend='intrepyd', unroll=4, depth=10, spec=None,
-                 check_requirements=True, check_faults=False, max_iter=100000,
+                 check_faults=False, max_iter=100000,
                  max_unroll=160, timeout_ms=None, free_state_first=True, scope='pou',
                  faults='environment', intrepyd_timeout=20.0,
                  intrepyd_engine='portfolio', standalone_scope='program', z3_fallback=False,
                  targets='auto'):
         self.program = program
         self.pcfg = pcfg
+        if backend not in ('intrepyd', 'z3'):
+            raise ValueError('backend must be "intrepyd" or "z3"')
         self.backend = backend
+        if unroll < 1:
+            raise ValueError('the unrolling bound must be at least 1')
         self.unroll = unroll
         self.depth = depth
         self.requirements = []
-        if spec is not None and check_requirements:
+        if spec is not None:
             self.requirements = load_spec(spec) if isinstance(spec, str) else list(spec)
         self.check_faults = check_faults
         self.max_iter = max_iter
@@ -159,17 +161,13 @@ class Verifier:
         self._bounds = {}
 
     # ------------------------------------------------------------ backends
-    def _backend_name(self):
-        if self.backend == 'auto':
-            return 'intrepyd' if intrepyd_backend.available() else 'z3'
-        return self.backend
-
     def _check(self, ts, target, name, free_ok):
-        """With ``free_ok`` a single scan from an arbitrary state is checked
-        first: if no state lets the scan hit the target, no model checking
-        is needed. Each back end answers its own queries; Z3 answers for
-        Intrepid only with ``z3_fallback``."""
-        if self._backend_name() != 'intrepyd':
+        """With ``free_ok`` a single scan from an arbitrary state is also
+        checked (before model checking with Z3, in parallel with BR/BMC with
+        Intrepid): if no state lets the scan hit the target, no model
+        checking is needed. Each back end answers its own queries; Z3
+        answers for Intrepid only with ``z3_fallback``."""
+        if self.backend != 'intrepyd':
             return self._check_z3(ts, target, name, free_ok)
         t0 = time.perf_counter()
         try:
@@ -213,10 +211,14 @@ class Verifier:
     def _build(self, unroll, roots=None, requirements=False):
         ex = Executor(self.program, unroll=unroll, roots=roots, faults=self.faults)
         enc = RequirementEncoder(ex, self.requirements if requirements else [])
+        if enc.skipped:
+            self._warn('requirements of programs that the configuration does not execute are '
+                       'not checked: %s' % ', '.join(sorted({r.program for r in enc.skipped})))
         enc.install()
         ts = ex.build()
         ts.executor = ex
         ts.encoder = enc
+        ts.model_roots = roots          # the replay must model the same POUs
         for w in ts.warnings:
             self._warn(w)
         self.models.append(ts)
@@ -230,7 +232,8 @@ class Verifier:
             try:
                 bad = tm.and_(no_hang, ts.encoder.target(req))
             except (KeyError, ValueError) as e:
-                self._warn('requirement %s cannot be checked: %s' % (req.id, e))
+                self._warn('requirement %s cannot be checked: %s'
+                           % (req.id, e.args[0] if e.args else e))
                 bad = None
             out.append((req, bad))
         return out
@@ -247,7 +250,7 @@ class Verifier:
         init = dict(trace.states[0]) if trace.states else None
         try:
             res = simulate(self.program, steps, init_state=init, max_iter=self.max_iter,
-                           roots=list(ts.roots), faults=self.faults)
+                           roots=ts.model_roots, faults=self.faults)
         except Exception as e:                 # pragma: no cover - defensive
             return {'error': str(e)}
         last = res[-1]
@@ -447,7 +450,7 @@ class Verifier:
         self._mode_scope = self.scope
         if not detection.triggers:
             return VerificationResult(self.program.source_name, 'guided', BENIGN, [],
-                                      self._backend_name(), time.perf_counter() - t0,
+                                      self.backend, time.perf_counter() - t0,
                                       warnings=['no suspicious trigger: formal verification skipped'])
         callees = _call_graph(self.pcfg)
         decide = self.targets in ('auto', 'decide')
@@ -613,7 +616,7 @@ class Verifier:
                  'unroll': max([ts.unroll for ts in self.models] or [self.unroll]),
                  'size': max([ts.size() for ts in self.models] or [0])}
         return VerificationResult(self.program.source_name, mode, verdict, results,
-                                  self._backend_name(), time.perf_counter() - t0, model,
+                                  self.backend, time.perf_counter() - t0, model,
                                   list(self.warnings))
 
 

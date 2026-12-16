@@ -6,11 +6,9 @@ z3-solver>=4.12
 # tests
 pytest
 
-# original Intrepid examples (legitimate/, malicious/, utils/)
+# hand-written Intrepid model of SWaT (legitimate/, malicious/, utils/) and the
+# parsers and plots of the Python part of Intrepid (intrepyd/)
 numpy==1.24.0
 pandas==2.0.0
 antlr4-python3-runtime==4.9.1
-flask==2.2.3
-gunicorn==20.1.0
 matplotlib==3.7.0
-pylint

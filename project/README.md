@@ -14,7 +14,7 @@ Graph and model checking* (Computers & Security 169, 2026, 104983).
 | `libs/linux/` | native library of the Intrepid model checker (intrepyd 0.11.0, BSD 3-Clause, CPython 3.9, Linux x86-64) with its license |
 | `intrepyd/` | the Python part of Intrepid |
 | `scripts/` | `fetch_intrepid.py` (downloads the native library again from PyPI), `dataset_catalogue.py` (the per-sample catalogues of [docs/datasets/](docs/datasets/)) |
-| `legitimate/`, `malicious/`, `utils/` | the original Intrepid model of the SWaT program and of its requirements |
+| `legitimate/`, `malicious/`, `utils/` | a hand-written Intrepid model of the SWaT program and of its requirements |
 
 ## Quick start
 
@@ -34,11 +34,11 @@ docker run --rm -v "$PWD/../Datasets:/data" plc-defuser analyze /data/SWAT/malic
 ```
 
 `--spec benign` extracts the requirements from the benign version of each
-dataset sample; they are checked by the verification
-without static guidance (`--standalone`, `--mode standalone`). Intrepid is the default model checker; where
-its library cannot be loaded (another Python or platform), use
-`--backend z3`. See [docs/usage.md](docs/usage.md) for every command and
-option.
+dataset sample; they are checked by the verification without static
+guidance (`--standalone`, `--mode standalone`). Intrepid is the default
+model checker; where its library cannot be loaded (another Python or
+platform), use `--backend z3`. See [docs/usage.md](docs/usage.md) for every
+command and option.
 
 ## License
 

@@ -1,10 +1,10 @@
 """
 Tokenizer for IEC 61131-3 Structured Text.
 
-It is deliberately tolerant: the PLC programs produced by OpenPLC Editor (and
-the hand-written function blocks in the dataset) contain non-standard
-spellings such as ``End_WHILE``, ``: =`` or Codesys exception handling
-(``__TRY``/``__CATCH``); none of them must stop the analysis.
+It is deliberately tolerant: Codesys exception handling (``__TRY``/
+``__CATCH``), ``//`` and ``/* */`` comments are accepted, and malformed
+literals and unknown characters are reported as warnings instead of stopping
+the analysis.
 """
 
 import re
@@ -31,7 +31,7 @@ ALIASES = {'ELSEIF': 'ELSIF', 'END_TRY': '__ENDTRY'}
 
 @dataclass
 class Token:
-    kind: str       # KW, ID, INT, REAL, TIME, TYPED, STRING, OP, EOF
+    kind: str       # KW, ID, INT, REAL, TIME, TYPED, STRING, DIRECT, OP, EOF
     value: object
     text: str
     line: int
@@ -111,21 +111,11 @@ def tokenize(text, warnings=None):
         if c in ' \t\r\f\v':
             i += 1
             continue
-        # comments: (* ... *) (possibly nested), /* ... */, // ...
+        # comments: (* ... *), not nested (as matiec compiles them for
+        # OpenPLC), /* ... */, // ...
         if text.startswith('(*', i):
-            depth = 0
-            j = i
-            while j < n:
-                if text.startswith('(*', j):
-                    depth += 1
-                    j += 2
-                elif text.startswith('*)', j):
-                    depth -= 1
-                    j += 2
-                    if depth == 0:
-                        break
-                else:
-                    j += 1
+            j = text.find('*)', i + 2)
+            j = n if j < 0 else j + 2
             line += text.count('\n', i, j)
             i = j
             continue
@@ -160,7 +150,7 @@ def tokenize(text, warnings=None):
                 tokens.append(Token('DIRECT', m.group(0).upper(), m.group(0), line))
                 i = m.end()
                 continue
-        if c.isdigit():
+        if '0' <= c <= '9':
             m = _NUMBER.match(text, i)
             txt = m.group(0)
             if m.group('base'):
@@ -178,7 +168,7 @@ def tokenize(text, warnings=None):
                 tokens.append(Token('INT', int(txt.replace('_', '')), txt, line))
             i = m.end()
             continue
-        if c.isalpha() or c == '_':
+        if c == '_' or 'A' <= c <= 'Z' or 'a' <= c <= 'z':
             m = _IDENT.match(text, i)
             word = m.group(0)
             upper = word.upper()

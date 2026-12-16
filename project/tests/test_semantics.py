@@ -1,7 +1,6 @@
-"""Regression tests: CONTINUE, typed counters, sound k-induction, Intrepid
-fall-back, trigger categories, positional FB arguments, nondeterministic
-inputs, loader fall-back."""
-import os
+"""Regression tests: CONTINUE, typed counters, sound k-induction, the
+Intrepid encoding (BMC alone, one-scan check, cone of influence, widening
+casts), trigger categories, nondeterministic inputs, loader fall-back."""
 
 import pytest
 
@@ -98,8 +97,9 @@ END_PROGRAM
 
 
 @pytest.mark.skipif(not intrepyd_backend.available(), reason='Intrepid native library not available')
-def test_intrepid_bmc_without_timeout_falls_back():
-    """BMC alone cannot prove absence: an inconclusive answer is None (z3 takes over)."""
+def test_intrepid_bmc_alone_is_inconclusive():
+    """BMC alone cannot prove absence: an inconclusive answer is None (the
+    target is inconclusive, or goes to z3 with --z3-fallback)."""
     ts = build_transition_system(parse_program(CONTINUE_LOOP))
     tm = ts.tm
     n = ts.states['MAIN.N'][0]

@@ -19,14 +19,18 @@ system (`formal/symexec.py`):
   instance and functions inlined; `VAR_IN_OUT` parameters are copied back to
   the caller.
 
-Semantics are bit-precise. IEC integer types are bit-vectors with
-wrap-around; integer `/` and `MOD` truncate toward zero, and `x / 0 = 0`.
-REAL/LREAL are IEEE floats; an untyped literal takes the type of the other
-operand. Standard functions (ADD … MUX, conversions: `REAL_TO_INT` rounds
+Semantics are bit-precise for the modelled constructs. IEC integer types are
+bit-vectors with wrap-around; integer `/` truncates toward zero, `MOD` takes
+the sign of the dividend, and `x / 0 = x MOD 0 = 0`. REAL/LREAL are IEEE
+floats; an untyped literal takes the type of the other operand. Bitwise
+operators on integers, array accesses, `**`, the transcendental functions
+(`SQRT`, `LN`, `SIN`, ...) and unknown functions are free values, with a
+warning. Standard functions (ADD … MUX, conversions: `REAL_TO_INT` rounds
 half away from zero) and function blocks are modelled explicitly:
 
 * TON/TOF/TP measure the time elapsed since their previous call, as
-  OpenPLC's runtime clock, which advances once per scan;
+  OpenPLC's runtime clock, which advances once per scan; TONR is modelled
+  as TON, with a warning;
 * CTU/CTD/CTUD and their typed variants stop at the limits of their type;
 * R_TRIG/F_TRIG, SR/RS, SEMA, RTC.
 
@@ -38,12 +42,13 @@ skips the branches not taken, reads the same values as the model.
 
 ## Targets
 
-* **DoS**: loops are unrolled `--unroll` times (doubling up to 160 when
-  needed). A loop is a DoS if its state repeats within an iteration (a
-  *lasso*: a proof of non-termination at any bound), or if it does not exit
-  within the bound and the concrete simulation of the counterexample
-  confirms it (the loop-termination check of Fig. 9; it also covers loops
-  whose exit does not depend on a single counter).
+* **DoS**: loops are unrolled `--unroll` times (the bound is doubled when
+  needed, as long as it stays within 160). A loop is a DoS if, within its
+  first iterations, it starts an iteration from a state it already started
+  one from (a *lasso*: a proof of non-termination at any bound), or if it
+  does not exit within the bound; in both cases the concrete simulation of
+  the counterexample confirms it (the loop-termination check of Fig. 9; it
+  also covers loops whose exit does not depend on a single counter).
 * **Requirements** (`--spec`, standalone verification): with
   `--spec benign` they are extracted from the benign version of the
   program: for a dataset sample, the sample itself
@@ -54,14 +59,14 @@ skips the branches not taken, reads the same values as the model.
   inlined, `pre(x)` for a seal-in contact on `x`, and `x = (c OR pre(x))` /
   `x = (NOT c AND pre(x))` for set/reset coils. They are the
   logical invariants of each rung (Section 5.5): `x = expr` must hold right
-  after the last assignment of `x` in the scan, and `pre(x)` is the value
-  before it (`x_in`; `x` is `x_out`). The
-  target is the negation (e.g. `low ≠ (level ≤ low_1)`). For SWaT the
-  extraction gives the twelve requirements of Section 5.5 / Appendix C. A
-  variable written by several rungs keeps the requirement of its last rung,
-  unless that rung is a set/reset coil: when the coil is not energised, the
-  last assignment of the scan is the earlier rung's. A requirement that
-  cannot be encoded makes the verdict inconclusive.
+  after the last rung that assigns `x` in the scan (a set/reset coil counts
+  whether or not it is energised), and `pre(x)` is the value before it
+  (`x_in`; `x` is `x_out`). The target is the negation (e.g.
+  `low ≠ (level ≤ low_1)`). For SWaT the extraction gives the twelve
+  requirements of Section 5.5 / Appendix C. A variable written by several
+  rungs keeps the requirement of its last rung. A requirement that cannot be
+  encoded makes the verdict inconclusive; the requirements of programs that
+  the configuration does not execute are not checked, with a warning.
 * **Runtime faults** (`--div-zero`): integer division by zero outside
   `__TRY`, which halts the runtime.
 
@@ -125,9 +130,9 @@ one model: the POUs reached from the `PROGRAM`
 instances, with the inputs their callers actually pass.
 
 `--standalone-scope pou` models every POU containing a loop on its own with
-free inputs, like guided mode without the static filter. A source without a
-`PROGRAM` (a library of function blocks) is always verified this way, with a
-warning.
+free inputs, but without the static filter and without the one-scan check. A
+source without a `PROGRAM` (a library of function blocks) is always verified
+this way, with a warning.
 
 ## Back ends
 
@@ -143,10 +148,9 @@ circuit, even when the target does not depend on it.
   parallel processes (`--intrepyd-engine portfolio`) and the first
   conclusive answer wins: a trace from either engine, a proof of absence
   only from BR. BMC uses iterative deepening, with a new engine per bound.
-* The one-scan check is a circuit whose state variables are primary inputs, checked by Intrepid's BMC with induction
-  (BR does not terminate on it). It runs in parallel with BR and BMC; on the
-  REAL bombs of SWaT it takes up to 1.8 s, where BMC from the initial state
-  finds the trace in 0.2 s.
+* The one-scan check is a circuit whose state variables are primary
+  inputs, checked by Intrepid's BMC with induction (BR does not terminate
+  on it). It runs in parallel with BR and BMC.
 * A query without a conclusive answer within `--intrepyd-timeout` is
   inconclusive, and the warning gives each engine's reason. With
   `--z3-fallback` it goes to Z3, with a warning.
@@ -167,8 +171,10 @@ different from IEC 61131-3:
 
 Intrepid's 64-bit integer arithmetic is wrong on simple cases, and its API
 has no conversions between integers and floats. Models that need them
-(LINT/ULINT/LWORD/LTIME, `*_TO_REAL`, `REAL_TO_*`, UDINT division) cannot be
-encoded: their queries are inconclusive, or go to Z3 with `--z3-fallback`.
+(LINT/ULINT/LWORD/LTIME, conversions between integers and floats or between
+REAL and LREAL, explicit or implicit, REAL `MOD`, `/` and `MOD` on
+UDINT/DWORD) cannot be encoded: their queries are inconclusive, or go to Z3
+with `--z3-fallback`.
 Intrepid prints the float values of its traces with six decimals. A trace
 that does not replay is replayed again with its float inputs replaced by the
 program constants they round to. This settles the exact comparisons with a
@@ -177,10 +183,13 @@ constant (Precision Analog Equality).
 **Z3** (`formal/z3backend.py`, optional, `--backend z3`) does bounded model
 checking up to `--depth` scans, then k-induction. An induction step k is
 accepted as a proof only if BMC excluded the scans before k, so when the
-solver gives up at scan k the induction stops there and the answer is
-UNKNOWN. Models with REAL variables are solved with a fresh QF_BVFP solver
-per query (push/pop switches Z3 to its incremental core, which is several
-times slower on floating point), the others incrementally.
+solver gives up at scan k only the induction steps up to k are tried; if
+none proves the target, the answer is UNKNOWN. Every query uses Z3's
+QF_BVFP solver; models with REAL variables get a fresh solver per query
+(push/pop switches Z3 to its incremental core, which is several times
+slower on floating point), the others are solved incrementally. SMT-LIB
+leaves the conversion of an out-of-range float to an integer unspecified, so
+there Z3 may choose any value.
 
 Both back ends check the same transition system.
 

@@ -1,6 +1,6 @@
 """Catalogue of the IEC 61131-3 standard function blocks (their outputs are
 known without user code; conditions that only activate them are not
-suspicious)."""
+suspicious), plus the retentive timer TONR of some vendors."""
 
 TIMER_FBS = {'TON', 'TOF', 'TP', 'TONR', 'RTC'}
 COUNTER_FBS = {'CTU', 'CTD', 'CTUD', 'CTU_DINT', 'CTD_DINT', 'CTUD_DINT', 'CTU_LINT',

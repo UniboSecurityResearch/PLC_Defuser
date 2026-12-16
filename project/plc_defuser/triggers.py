@@ -27,12 +27,13 @@ verification.
 
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from .st import ast as A
-from .st.exprutil import conj, disj, simplify, literals, disjuncts, atoms, size, negate
+from .st.exprutil import conj, disj, disj_all, simplify, literals, disjuncts, size, negate
 from .cfg import build_cfg, DECISION, EXECUTION, ENTRY, TERMINATION
-from .dataflow import (analyse_program, INPUT, TIME, STATE, ERROR, ENO, STANDARD_FBS)
+from .dataflow import analyse_program, INPUT, TIME, STATE, ERROR, ENO
+from .stdlib import STANDARD_FBS
 
 INPUT_CONSTRAINTS = 'Input Constraints'
 INPUT_PERMUTATIONS = 'Input Permutations'
@@ -314,7 +315,7 @@ def unsimplified_path_conditions(cfg, defs=None):
         bases = {b for _, b in terms}
         if len(terms) > 1 and len(bases) == 1:
             base = bases.pop()
-            head = disj_all_(h for h, _ in terms)
+            head = disj_all(h for h, _ in terms)
             pc = conj(head, pcs[base]) if base is not None else head
             parts[bid] = (head, base)
         else:
@@ -325,13 +326,6 @@ def unsimplified_path_conditions(cfg, defs=None):
             parts[bid] = (pc, None) if len(terms) > 1 else terms[0]
         pcs[bid], sizes[bid] = pc, size(pc)
     return pcs
-
-
-def disj_all_(items):
-    out = None
-    for i in items:
-        out = i if out is None else disj(out, i)
-    return out
 
 
 def formula_str(e):
@@ -500,19 +494,20 @@ def _user_calls(block, program, info):
 def _loop_conditions(block):
     """Conditions under which the body of a loop kept whole in an execution
     block runs (the WHILE of b5 in Fig. 8 is an instruction, not a decision
-    block): WHILE c, REPEAT ... UNTIL c (repeated while NOT c), FOR."""
+    block): WHILE c, REPEAT ... UNTIL c (repeated while NOT c), FOR. Each
+    condition comes with the line of its loop."""
     out = []
 
     def visit(st):
         if isinstance(st, A.While):
-            out.append(st.cond)
+            out.append((st.line, st.cond))
         elif isinstance(st, A.Repeat):
-            out.append(negate(st.until))
+            out.append((st.line, negate(st.until)))
         elif isinstance(st, A.For):
             step = st.step
             down = isinstance(step, A.Const) and isinstance(step.value, (int, float)) \
                 and step.value < 0
-            out.append(A.BinOp('>=' if down else '<=', A.Var(st.var), st.end))
+            out.append((st.line, A.BinOp('>=' if down else '<=', A.Var(st.var), st.end)))
         else:
             return
         for b in st.body:
@@ -651,20 +646,20 @@ def detect_pou(cfg, info, program, pcs, classifier, defs=None):
         keyed = []
         for atom, positive, cat, why in _hits(pc, classifier):
             src = _introducing_edge(cfg, bid, atom, positive, edge_lits, position, pdom)
-            keyed.append((src or (bid, ''), atom, cat, why))
+            keyed.append((src or (bid, ''), atom, cat, why, None))
         # the condition of a loop kept whole in the block guards its body
-        for cond in _loop_conditions(block):
+        for line, cond in _loop_conditions(block):
             for atom, positive, cat, why in _hits(simplify(substitute(cond, defs)),
                                                   classifier):
-                keyed.append(((bid, 'loop'), atom, cat, why))
-        for key, atom, cat, why in keyed:
+                keyed.append(((bid, 'loop'), atom, cat, why, line))
+        for key, atom, cat, why, line in keyed:
             dec, label = key
             t = found.get(key)
             if t is None:
                 d = cfg.blocks[dec]
                 t = found[key] = Trigger(pou=cfg.name, decision=dec, edge=label, categories=[],
                                          atoms=[], block=bid, path_condition=pc,
-                                         line=d.first_line)
+                                         line=line or d.first_line)
             if cat not in t.categories:
                 t.categories.append(cat)
                 t.reasons.append('%s: %s' % (cat, why))

@@ -22,7 +22,6 @@ PLC scan cycle), by predicated symbolic execution of the Structured Text AST.
   ``__CATCH``; outside, an integer division by zero is a runtime fault.
 """
 
-import math
 import re
 import struct
 from dataclasses import dataclass, field
@@ -124,7 +123,6 @@ class TransitionSystem:
     faults: Dict[str, object] = field(default_factory=dict)
     exceptions: Dict[str, object] = field(default_factory=dict)
     loops: Dict[str, dict] = field(default_factory=dict)
-    display: Dict[str, str] = field(default_factory=dict)
     roots: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     unroll: int = 0
@@ -160,14 +158,13 @@ class Executor:
         self.faults = faults
         self.concrete = concrete
         self.max_iter = max_iter
-        self.ts = TransitionSystem(self.tm, unroll=unroll)
+        self.ts = TransitionSystem(self.tm, unroll=self.unroll)
         self.sorts = {}
         self.kinds = {}                           # key -> state | input | temp
         self.inits = {}
         self.env = {}
         self.instances = []                       # (prefix, pou)
         self.global_keys = {}
-        self.nd_counter = 0
         self.site = ''
         self.site_counts = {}
         self.iter_path = []
@@ -203,7 +200,6 @@ class Executor:
         site = '%s%s' % (self.site, ''.join('.%d' % i for i in self.iter_path))
         key = (hint, site)
         self.site_counts[key] = self.site_counts.get(key, 0) + 1
-        self.nd_counter += 1
         name = '__%s@%s#%d' % (hint.upper(), site, self.site_counts[key])
         sym = self.tm.sym(name, sort)
         self.ts.inputs[name] = sym
@@ -266,7 +262,6 @@ class Executor:
     def _declare(self, key, decl, kind, names):
         t = (decl.type or '').upper()
         sort = iec_sort(t)
-        self.ts.display[key] = key
         if sort is None and 'EXCEPTION' in t:
             sort = I32
         if sort is not None:
@@ -349,7 +344,6 @@ class Executor:
         concrete values."""
         tm = self.tm
         self.concrete_inputs = input_values or {}
-        self.nd_counter = 0
         self.site = ''
         self.site_counts = {}
         self.iter_path = []
@@ -490,8 +484,10 @@ class Executor:
         typed = [v for v, lit in zip(vals, lits) if not lit]
         if not typed or len(typed) == len(vals):
             return vals
-        s = typed[0].sort
-        if s.is_bool:
+        # the type of the first typed operand that is not a selector (the G
+        # of SEL is BOOL)
+        s = next((v.sort for v in typed if not v.sort.is_bool), None)
+        if s is None:
             return vals
         return [self.tm.cast(v, s) if lit and v.sort != s and not (v.sort.is_float and s.is_int)
                 else v for v, lit in zip(vals, lits)]
@@ -855,6 +851,9 @@ class Executor:
             acc = tm.ite(tm.or_(tm.lt(rem, zero), tm.ge(dt, rem)), pt, tm.add(et, dt))
             setm('__PEND', zero)
             if t in ('TON', 'TONR'):
+                if t == 'TONR':
+                    self.warn('TONR is modelled as TON: its elapsed time is not retained '
+                              'and its R input is ignored')
                 et2 = tm.ite(IN, tm.ite(prev, acc, zero), zero)
                 q2 = tm.and_(IN, tm.ge(et2, pt))
             elif t == 'TOF':
@@ -879,9 +878,11 @@ class Executor:
             cv_max = tm.const((1 << (w - 1)) - 1 if sg else (1 << w) - 1, CV.sort)
             cv_min = tm.const(-(1 << (w - 1)) if sg else 0, CV.sort)
             if base in ('CTU', 'CTUD'):
-                cu_r = tm.and_(m('CU'), tm.not_(m('__PREV')), tm.lt(CV, cv_max))
+                cu_e = tm.and_(m('CU'), tm.not_(m('__PREV')))       # rising edge of CU
+                cu_r = tm.and_(cu_e, tm.lt(CV, cv_max))
             if base in ('CTD', 'CTUD'):
-                cd_r = tm.and_(m('CD'), tm.not_(m('__PREV2')), tm.lt(cv_min, CV))
+                cd_e = tm.and_(m('CD'), tm.not_(m('__PREV2')))      # rising edge of CD
+                cd_r = tm.and_(cd_e, tm.lt(cv_min, CV))
             if base == 'CTU':
                 cv2 = tm.ite(m('R'), tm.const(0, CV.sort), tm.ite(cu_r, tm.add(CV, one), CV))
                 setm('CV', cv2)
@@ -895,8 +896,9 @@ class Executor:
             else:
                 cv2 = tm.ite(m('R'), tm.const(0, CV.sort), tm.ite(
                     m('LD'), tm.cast(m('PV'), CV.sort),
-                    tm.ite(tm.and_(cu_r, tm.not_(cd_r)), tm.add(CV, one),
-                           tm.ite(tm.and_(cd_r, tm.not_(cu_r)), tm.sub(CV, one), CV))))
+                    # two simultaneous edges leave CV unchanged, even at a limit
+                    tm.ite(tm.and_(cu_r, tm.not_(cd_e)), tm.add(CV, one),
+                           tm.ite(tm.and_(cd_r, tm.not_(cu_e)), tm.sub(CV, one), CV))))
                 setm('CV', cv2)
                 setm('QU', tm.ge(cv2, m('PV')))
                 setm('QD', tm.le(cv2, tm.const(0, CV.sort)))
@@ -928,6 +930,18 @@ class Executor:
         self.warn('standard FB %s not modelled' % t)
 
     # ------------------------------------------------------------- statements
+    def _conditional_rung(self, s, frame):
+        """The variable written by ``IF c THEN x := v; END_IF`` (an LD
+        set/reset coil), if a requirement hooks it, else None."""
+        if not self.assign_hooks or len(s.branches) != 1 or s.else_body:
+            return None
+        body = s.branches[0][1]
+        if len(body) != 1 or not isinstance(body[0], A.Assign) \
+                or not isinstance(body[0].target, A.Var):
+            return None
+        key = self.resolve(frame, body[0].target.name)
+        return key if key in self.assign_hooks and key in self.env else None
+
     def active(self, frame, g):
         tm = self.tm
         flags = [frame.ret.term, self.hang.term]
@@ -968,6 +982,8 @@ class Executor:
             self.call_fb(s, frame, g)
             self.flush_exceptions(frame, g, s.line)
         elif isinstance(s, A.If):
+            point = self._conditional_rung(s, frame)
+            old = self.env[point] if point else None
             rem = g
             for cond, body in s.branches:
                 c = self.to_bool(self.ev(cond, frame, rem))
@@ -977,6 +993,12 @@ class Executor:
                 rem = tm.and_(rem, tm.not_(c))
             if s.else_body:
                 self.exec_block(s.else_body, frame, self.active(frame, rem))
+            if point:
+                # a rung that writes one variable under a condition (an LD
+                # set/reset coil) is a point of the requirements on that
+                # variable also in the scans in which it writes nothing
+                for hook in self.assign_hooks[point]:
+                    hook(g, old, self.env[point])
         elif isinstance(s, A.Case):
             sel = self.ev(s.selector, frame, g)
             self.flush_exceptions(frame, g, s.line)
@@ -1157,7 +1179,6 @@ def simulate(program, steps, init_state=None, max_iter=100000, roots=None, fault
     state = dict(init_state or {})
     results = []
     for inputs in steps:
-        ex.nd_counter = 0
         ex.ts.exceptions, ex.ts.faults = {}, {}
         ex.start_scan(state_values=state, input_values=inputs)
         start = {k: ex.env[k].val for k in ex.env if ex.kinds.get(k) == 'state'}

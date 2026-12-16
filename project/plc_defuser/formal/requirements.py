@@ -16,8 +16,10 @@ available (``"semantics"`` at the top level or per requirement):
     assigns ``x`` (its last assignment in the scan), with every other
     variable taken at that point and ``pre(x)`` the value of ``x`` before
     the assignment. This makes the property independent of the order of
-    the rungs. If no rung assigns ``x`` during a scan, the formula must
-    hold at the end of the scan.
+    the rungs. A set/reset coil (``IF c THEN x := TRUE; END_IF``) is such a
+    point in every scan in which its rung runs, energised or not. If no rung
+    assigns ``x`` during a scan, the formula must hold at the end of the
+    scan.
 ``scan``
     The formula must hold on the values at the end of every scan cycle;
     ``pre(x)`` is the value at the beginning of the scan.
@@ -72,7 +74,10 @@ def load_spec(path_or_name, notes=None, prefer='xml', ld_order='rung'):
         if os.path.exists(cand):
             path = cand
         else:
-            raise FileNotFoundError(path_or_name)
+            bundled = sorted(f[:-5] for f in os.listdir(SPEC_DIR) if f.endswith('.json'))
+            raise FileNotFoundError('specification %s not found: give a JSON file, a legitimate '
+                                    'program (.xml, .st or sample directory), "benign" or a '
+                                    'bundled name (%s)' % (path_or_name, ', '.join(bundled)))
     with open(path) as f:
         data = json.load(f)
     default_sem = data.get('semantics', 'rung')
@@ -86,10 +91,6 @@ def load_spec(path_or_name, notes=None, prefer='xml', ld_order='rung'):
     return reqs
 
 
-def bundled_specs():
-    return sorted(f[:-5] for f in os.listdir(SPEC_DIR) if f.endswith('.json'))
-
-
 class RequirementEncoder:
     """Turns requirements into target terms over the transition system built
     by :class:`plc_defuser.formal.symexec.Executor`.
@@ -101,6 +102,8 @@ class RequirementEncoder:
         self.ex = executor
         self.tm = executor.tm
         self.reqs = [r for r in requirements if self.applicable(r)]
+        # requirements of programs that the model does not execute
+        self.skipped = [r for r in requirements if not self.applicable(r)]
         self.points = {}           # requirement id -> [(guard, violated)]
         self.errors = {}
 
@@ -128,16 +131,23 @@ class RequirementEncoder:
                 for v in A.expr_vars(req.expr):
                     self._key(req.program, v)
             except KeyError as e:
-                self.errors[req.id] = str(e)
+                self.errors[req.id] = e.args[0] if e.args else str(e)
                 continue
             self.points[req.id] = []
             self.ex.assign_hooks.setdefault(key, []).append(self._hook(req, key))
 
     def _hook(self, req, key):
         def hook(guard, old, new):
+            if req.id in self.errors:
+                return
             env = dict(self.ex.env)
             env[key] = new
-            rhs = self._ev(req.expr.right, req.program, env, pre={key: old})
+            try:
+                rhs = self._ev(req.expr.right, req.program, env, pre={key: old})
+            except (KeyError, ValueError) as e:
+                # the requirement cannot be encoded: inconclusive (see target)
+                self.errors[req.id] = e.args[0] if e.args else str(e)
+                return
             ok = self._equal(new, rhs)
             self.points[req.id].append((guard, self.tm.not_(ok)))
         return hook

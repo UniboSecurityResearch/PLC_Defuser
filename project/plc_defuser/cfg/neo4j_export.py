@@ -3,11 +3,13 @@ Optional export of the CFG to a Neo4j database.
 
 PLC-Defuser works entirely in memory; this module only mirrors the graph in
 Neo4j for inspection with Cypher/Neo4j Browser (node labels ``Block``,
-``InitBlock``, ``ConditionBlock``, ...; relationship ``nextBlk``).
+``InitBlock``, ``ConditionBlock``, ...; relationships ``nextBlk`` and
+``calls``).
 
 Requires the ``neo4j`` Python driver (``pip install neo4j``). Connection
 parameters default to the ``NEO4J_BOLT_URL`` environment variable
-(``bolt://user:password@host:7687``).
+(``bolt://user:password@host:7687``); without a password in it,
+``NEO4J_PASSWORD`` is used (default user and password: ``neo4j``).
 """
 
 import os
@@ -26,7 +28,7 @@ def _connect(url=None, user=None, password=None):
     except ImportError as e:                       # pragma: no cover
         raise RuntimeError('Neo4j export requires the "neo4j" package '
                            '(pip install neo4j)') from e
-    url = url or os.environ.get('NEO4J_BOLT_URL', 'bolt://neo4j:neo4j@localhost:7687')
+    url = url or os.environ.get('NEO4J_BOLT_URL', 'bolt://localhost:7687')
     u = urlparse(url)
     user = user or u.username or 'neo4j'
     password = password or u.password or os.environ.get('NEO4J_PASSWORD', 'neo4j')

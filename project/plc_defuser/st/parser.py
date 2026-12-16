@@ -15,6 +15,7 @@ class ParseError(Exception):
     def __init__(self, msg, token=None):
         line = token.line if token is not None else '?'
         super().__init__('line %s: %s' % (line, msg))
+        self.msg = msg
         self.token = token
 
 
@@ -131,7 +132,7 @@ class Parser:
                     self.warn('unexpected token %r at top level' % t.text, t)
                     self.advance()
             except ParseError as err:
-                self.warn(str(err), t)
+                self.warn(err.msg, err.token or t)
                 # resynchronise on the next top-level keyword
                 self.advance()
                 while self.tok.kind != 'EOF' and not self.tok.is_kw(
@@ -197,7 +198,7 @@ class Parser:
             try:
                 decls.extend(self.parse_decl(klass, constant))
             except ParseError as err:
-                self.warn(str(err), start)
+                self.warn(err.msg, err.token or start)
                 self.skip_to_semicolon(stop_kws={'END_VAR'})
         self.accept_kw('END_VAR')
         return decls
@@ -243,6 +244,14 @@ class Parser:
             size = self.advance().text
             self.expect_op(close)
             name = '%s[%s]' % (name, size)
+        elif name.upper() in _ELEMENTARY and self.tok.is_op('('):
+            # subrange INT (0..100): modelled as its base type, which allows
+            # more values than the subrange
+            self.advance()
+            self.parse_expr()
+            self.expect_op('..')
+            self.parse_expr()
+            self.expect_op(')')
         return name.upper() if name.upper() in _ELEMENTARY else name
 
     def parse_initializer(self):
@@ -339,7 +348,7 @@ class Parser:
                 if stmt is not None:
                     stmts.append(stmt)
             except ParseError as err:
-                self.warn('skipping statement: %s' % err, t)
+                self.warn('skipping statement: %s' % err.msg, err.token or t)
                 self.skip_to_semicolon(stop_kws=terminators)
                 if self.tok is t:
                     self.advance()
@@ -606,6 +615,9 @@ class Parser:
             self.advance()
             return self.parse_unary()
         if self.tok.is_kw('NOT'):
+            if self.peek().is_op('(') and self.peek(2).kind in ('ID', 'KW') \
+                    and self.peek(3).is_op(':=', '=>'):
+                return self.parse_primary()     # NOT(EN := en, IN := x, ENO => e): a call
             self.advance()
             return A.UnOp('NOT', self.parse_unary())
         return self.parse_primary()
@@ -724,7 +736,8 @@ def parse_program(text, source_name=''):
 
 
 def parse_expression(text):
-    """Parses a single ST expression (used for requirement specifications)."""
+    """Parses a single ST expression (requirement formulas, LD contact and
+    variable expressions)."""
     p = Parser(text)
     e = p.parse_expr()
     if p.tok.kind != 'EOF':

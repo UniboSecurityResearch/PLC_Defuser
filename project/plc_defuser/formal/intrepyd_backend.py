@@ -501,8 +501,8 @@ def check_with_timeout(ts, target, depth=10, name='target', engine='portfolio', 
     state. With ``free_first`` that check runs in parallel with the engines,
     and its proof of absence ends the query as a proof from BR would (it
     settles legitimate programs, while a bomb is found faster from the
-    initial state). Returns ``None`` if no conclusive answer arrives within
-    ``timeout`` seconds, with the reason of each engine appended to
+    initial state). Returns ``None`` if no conclusive answer arrives (within
+    ``timeout`` seconds, when given), with the reason of each engine appended to
     ``reasons``; raises :class:`UnsupportedByBackend` if the model cannot be
     encoded."""
     if reasons is None:
