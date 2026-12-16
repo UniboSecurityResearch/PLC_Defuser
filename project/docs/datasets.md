@@ -99,6 +99,50 @@ Every bomb is a `WHILE` loop whose condition stays true:
 Some loops also write an output at every iteration (`OUT := TRUE`, both
 valves closed, …).
 
+## Variants with the same Structured Text
+
+In 26 groups, samples of the same folder are different Ladder diagrams that
+OpenPLC Editor translates into the same Structured Text:
+
+* *wiring* (8 groups): an input variable is drawn twice, and each copy is
+  connected to different elements;
+* *layout* (18 groups): the same elements and connections are placed at
+  different positions in the diagram.
+
+They are distinct samples of the Ladder diagram (`plc.xml`), which PLC-Defuser
+analyses; their `.st` files contain the same program, so the 600 `.st` files hold
+568 distinct programs. The catalogues describe the samples of a group with the
+same change, because they show the Structured Text derived from the rungs.
+
+| Folder | Samples | Difference |
+|---|---|---|
+| `GRFICS/legitimate/fault_code` | `SUB1_6`, `SUB2_3` | layout |
+| `GRFICS/legitimate/timer` | `SUB1_6`, `SUB2_3` | layout |
+| `GRFICS/malicious/fault_code` | `SUB1_6`, `SUB2_3` | layout |
+| `GRFICS/malicious/particular_input` | `SUB1_6`, `SUB2_3` | layout |
+| `GRFICS/malicious/timer` | `SUB1_6`, `SUB2_3` | layout |
+| `SWAT/legitimate/fault_code/change_default_function` | `sleg_LE1_3`, `sleg_LE1_4` | layout |
+| `SWAT/legitimate/fault_code/insert_new_function` | `sleg_level1_0`, `sleg_level1_1`, `sleg_level1_2` | wiring: `request` drawn twice in `sleg_level1_2` |
+| `SWAT/legitimate/fault_code/insert_new_function` | `sleg_sub1_0`, `sleg_sub1_2` | wiring: `request` drawn twice in `sleg_sub1_2` |
+| `SWAT/legitimate/fault_code/substitutes_contact_coil` | `sleg_close1_0`, `sleg_close1_1` | layout |
+| `SWAT/legitimate/fault_code/substitutes_contact_coil` | `sleg_low1_0`, `sleg_low1_1`, `sleg_low1_3` | wiring: `level` and `request` drawn twice in `sleg_low1_1` and `sleg_low1_3` |
+| `SWAT/legitimate/particular_input/change_default_function` | `sleg_LE1_3`, `sleg_LE1_4` | layout |
+| `SWAT/legitimate/particular_input/insert_new_function` | `sleg_level1_0`, `sleg_level1_1`, `sleg_level1_2` | wiring: `request` drawn twice in `sleg_level1_2` |
+| `SWAT/legitimate/particular_input/insert_new_function` | `sleg_sub1_0`, `sleg_sub1_1` | layout |
+| `SWAT/legitimate/particular_input/substitutes_contact_coil` | `sleg_close1_0`, `sleg_close1_1` | layout |
+| `SWAT/legitimate/particular_input/substitutes_contact_coil` | `sleg_low1_0`, `sleg_low1_1`, `sleg_low1_3` | wiring: `level` and `request` drawn twice in `sleg_low1_1` and `sleg_low1_3` |
+| `SWAT/legitimate/timer/st_timer` | `sleg_LE1_3`, `sleg_LE1_4` | layout |
+| `SWAT/malicious/fault_code/change_default_function` | `smal_LE1_3`, `smal_LE1_4` | layout |
+| `SWAT/malicious/fault_code/insert_new_function` | `smal_level1_0`, `smal_level1_2` | wiring: `request` drawn twice in `smal_level1_2` |
+| `SWAT/malicious/fault_code/insert_new_function` | `smal_sub1_0`, `smal_sub1_2` | wiring: `request` drawn twice in `smal_sub1_2` |
+| `SWAT/malicious/fault_code/substitutes_contact_coil` | `smal_close1_0`, `smal_close1_1` | layout |
+| `SWAT/malicious/particular_input/change_default_function` | `smal_LE1_3`, `smal_LE1_4` | layout |
+| `SWAT/malicious/particular_input/substitutes_contact_coil` | `smal_low1_0`, `smal_low1_1`, `smal_low1_3` | wiring: `level` and `request` drawn twice in `smal_low1_1` and `smal_low1_3` |
+| `SWAT/malicious/timer/st_timer` | `smal_GE3_0`, `smal_GE3_1` | layout |
+| `SWAT/malicious/timer/st_timer` | `smal_LE1_3`, `smal_LE1_4` | layout |
+| `Water_tank/legitimate` | `lsub_function1`, `lsub_function2` | layout |
+| `Water_tank/malicious` | `msub_function`, `msub_function1`, `msub_function2` | layout |
+
 ## SWaT
 
 **Process** (Section 4.2). Three tanks, each controlled by a PLC; every
