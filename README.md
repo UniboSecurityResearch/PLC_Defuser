@@ -98,9 +98,11 @@ If you find this work interesting and use it in your academic research, please c
   title={PLC-Defuser: Detecting hidden Ladder Logic Bombs in PLCs via Control Flow Graph and model checking},
   author={Rinieri, Lorenzo and Iacobelli, Antonio and Melis, Andrea and Prandini, Marco and Callegati, Franco},
   journal={Computers \& Security},
+  volume={169},
   pages={104983},
   year={2026},
-  publisher={Elsevier}
+  publisher={Elsevier},
+  doi={10.1016/j.cose.2026.104983}
 }
 ```
 
