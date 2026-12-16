@@ -23,8 +23,12 @@ Code and datasets of the paper *PLC-Defuser: Detecting hidden Ladder Logic
 Bombs in PLCs via Control Flow Graph and model checking* (Computers &
 Security 169, 2026, 104983). The version of the paper is
 [v1.0.0](https://github.com/UniboSecurityResearch/PLC_Defuser/tree/v1.0.0)
-([10.5281/zenodo.14014820](https://doi.org/10.5281/zenodo.14014820)); the
-DOI above always resolves to the latest version.
+([10.5281/zenodo.14014820](https://doi.org/10.5281/zenodo.14014820)), which
+contains the datasets. Version 2.0.0 adds the whole code of PLC-Defuser, with
+some improvements over the paper: the CFG is built and analysed in memory,
+without Neo4j, which makes the analysis faster (the Neo4j export is still
+available), and Z3 can replace Intrepid as the model checker
+(`--backend z3`). It also comes with a Docker image and a test suite.
 
 PLC-Defuser checks a PLC program before it is loaded on the PLC. A static
 stage builds the control flow graph of every POU and flags the path
