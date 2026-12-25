@@ -3,12 +3,16 @@ Recursive-descent parser for IEC 61131-3 Structured Text.
 
 The parser builds the AST defined in :mod:`plc_defuser.st.ast`. It accepts
 complete OpenPLC programs (``PROGRAM``, ``FUNCTION_BLOCK``, ``FUNCTION``,
-``CONFIGURATION``) and recovers from local syntax errors: the offending
+``CONFIGURATION``) and the blocks of Siemens SCL (an ``ORGANIZATION_BLOCK``
+is read as a ``PROGRAM``), replaces sequential function charts with the
+statements they execute (:mod:`plc_defuser.st.sfc`), and recovers from local syntax errors: the offending
 statement is skipped and a warning is recorded in ``Program.warnings``.
 """
 
 from . import ast as A
-from .lexer import tokenize, Token
+from . import sfc
+from .lexer import tokenize, Token, is_siemens
+from ..stdlib import SIEMENS_FBS, STD_FB_MEMBERS
 
 
 class ParseError(Exception):
@@ -30,6 +34,9 @@ VAR_SECTIONS = {
 STRAY_ENDS = {'END_IF', 'END_CASE', 'END_WHILE', 'END_FOR', 'END_REPEAT',
               '__ENDTRY', 'END_VAR', 'ELSIF', 'ELSE', 'THEN', 'DO', 'OF',
               '__CATCH', '__FINALLY', 'UNTIL'}
+# Siemens SCL: lines between the name of a block and its variables
+BLOCK_ATTRIBUTES = {'TITLE', 'VERSION', 'AUTHOR', 'FAMILY', 'NAME', 'KNOW_HOW_PROTECT'}
+SIEMENS_CALLS = {'TON', 'TOF', 'TP', 'TONR', 'CTU', 'CTD', 'CTUD'}      # #timer.TON(...)
 
 
 class Parser:
@@ -37,6 +44,11 @@ class Parser:
         self.text = text
         self.warnings = []
         self.tokens = tokenize(text, self.warnings)
+        self.siemens = is_siemens(text)
+        self.fb_calls = {}          # Siemens: instance(upper) -> (name, type, line)
+        self.steps = {}             # SFC steps of the POU being read: upper -> name
+        self.timed_steps = set()    # those whose elapsed time is read
+        self.stop_words = {'END_ORGANIZATION_BLOCK'}
         self.pos = 0
         self.source_name = source_name
         self.term_stack = []
@@ -98,9 +110,9 @@ class Parser:
             return self.advance().text
         raise ParseError('expected identifier, found %r' % self.tok.text, self.tok)
 
-    def warn(self, msg, token=None):
+    def warn(self, msg, token=None, kind=str):
         line = token.line if token is not None else self.tok.line
-        self.warnings.append('%s:%s: %s' % (self.source_name or '<st>', line, msg))
+        self.warnings.append(kind('%s:%s: %s' % (self.source_name or '<st>', line, msg)))
 
     def skip_to_semicolon(self, stop_kws=()):
         while self.tok.kind != 'EOF':
@@ -123,16 +135,25 @@ class Parser:
                     self.skip_type_section()
                 elif t.is_kw('VAR_GLOBAL'):
                     prog.global_vars.extend(self.parse_var_section())
+                elif self.at_word('ORGANIZATION_BLOCK') and self.peek().kind == 'ID':
+                    prog.pous.append(self.parse_pou())
+                elif self.at_word('DATA_BLOCK') and self.peek().kind == 'ID':
+                    self.warn('data block %s is not modelled: its variables can hold any value'
+                              % self.peek().text, t)
+                    while self.tok.kind != 'EOF' and not self.at_word('END_DATA_BLOCK'):
+                        self.advance()
+                    self.advance()
                 elif t.kind == 'ID' and self._truncated_pou_keyword(t):
                     kw = self._truncated_pou_keyword(t)
                     self.warn('reading %r as %s' % (t.text, kw), t)
                     self.tokens[self.pos] = Token('KW', kw, t.text, t.line)
                     prog.pous.append(self.parse_pou())
                 else:
-                    self.warn('unexpected token %r at top level' % t.text, t)
+                    self.warn('unexpected token %r at top level' % t.text, t, A.Omitted)
                     self.advance()
             except ParseError as err:
-                self.warn(err.msg, err.token or t)
+                self.warn(err.msg, err.token or t,
+                          str if t.is_kw('TYPE', 'CONFIGURATION', 'VAR_GLOBAL') else A.Omitted)
                 # resynchronise on the next top-level keyword
                 self.advance()
                 while self.tok.kind != 'EOF' and not self.tok.is_kw(
@@ -150,6 +171,16 @@ class Parser:
                 return kw
         return None
 
+    def at_word(self, *words):
+        """Whether the next token is one of the words that are reserved in
+        some contexts or dialects only, and are identifiers elsewhere."""
+        return self.tok.kind == 'ID' and not self.tok.quoted and self.tok.text.upper() in words
+
+    def skip_line(self):
+        line = self.tok.line
+        while self.tok.kind != 'EOF' and self.tok.line == line:
+            self.advance()
+
     def skip_type_section(self):
         self.expect_kw('TYPE')
         while self.tok.kind != 'EOF' and not self.tok.is_kw('END_TYPE'):
@@ -159,17 +190,37 @@ class Parser:
     def parse_pou(self):
         start = self.advance()
         kind = start.value
+        end_word = None
+        if start.kind == 'ID':                  # Siemens: cyclic, start-up, alarm ... program
+            kind, end_word = 'PROGRAM', 'END_ORGANIZATION_BLOCK'
         name = self.expect_ident()
         ret = None
         if kind == 'FUNCTION' and self.accept_op(':'):
             ret = self.parse_type()
         end_kw = 'END_' + kind
         decls = []
-        while self.tok.kind == 'KW' and self.tok.value in VAR_SECTIONS:
-            decls.extend(self.parse_var_section())
-        body = self.parse_stmt_list({end_kw})
+        while True:
+            if self.tok.kind == 'KW' and self.tok.value in VAR_SECTIONS:
+                decls.extend(self.parse_var_section())
+            elif not decls and self.at_word(*BLOCK_ATTRIBUTES) \
+                    and (self.peek().is_op(':', '=') or self.at_word('KNOW_HOW_PROTECT')):
+                self.skip_line()
+            elif self.at_word('CONST') and self.peek().kind == 'ID':
+                decls.extend(self.parse_const_section())
+            else:
+                break
+        if self.at_word('BEGIN') and not self.peek().is_op(':=', '(', '.', '['):
+            self.advance()
+        if self.siemens:
+            self.rename_globals(name, decls)
+        self.fb_calls = {}
+        chart = self.at_chart(decls)
+        body = self.parse_chart(end_kw, decls) if chart else self.parse_stmt_list({end_kw})
+        self.declare_fb_calls(decls)
         end = self.tok
-        if not self.accept_kw(end_kw):
+        if end_word and self.at_word(end_word):
+            self.advance()
+        elif not self.accept_kw(end_kw):
             # accept any POU end keyword (mismatched ends happen in hand-written code)
             if self.tok.kind == 'KW' and self.tok.value in POU_END:
                 self.warn('%s closed by %s' % (kind, self.tok.value))
@@ -179,13 +230,209 @@ class Parser:
         if self.tok.is_op(';'):
             self.advance()
         return A.Pou(kind=kind, name=name, vars=decls, body=body, return_type=ret,
-                     line=start.line, end_line=end.line)
+                     language='SFC' if chart else 'ST', line=start.line, end_line=end.line)
+
+    # ------------------------------------------- sequential function charts
+    def at_chart(self, decls):
+        """Whether the body that starts here is a chart (``STEP`` and the
+        other words are not reserved: they are often names of variables)."""
+        if not (self.at_word('INITIAL_STEP', 'STEP', 'TRANSITION', 'ACTION')
+                and self.peek().kind in ('ID', 'KW')
+                or self.at_word('TRANSITION') and self.peek().is_op('(')):
+            return False
+        known = {v.name.upper() for v in decls}
+        self.steps, self.timed_steps = {}, set()
+        toks = self.tokens
+        for i in range(self.pos, len(toks) - 2):
+            if toks[i].is_kw(*HARD_STOP):
+                break
+            if toks[i].kind == 'ID' and toks[i].text.upper() in ('INITIAL_STEP', 'STEP') \
+                    and toks[i + 1].kind in ('ID', 'KW') and toks[i + 2].is_op(':'):
+                name = toks[i + 1].text
+                if name.upper() in known:
+                    self.warn('step %s has the name of a variable' % name, toks[i + 1])
+                self.steps[name.upper()] = name
+        return bool(self.steps)
+
+    def parse_chart(self, end_kw, decls):
+        chart = sfc.Chart()
+        words, self.stop_words = self.stop_words, self.stop_words | {'END_ACTION', 'END_TRANSITION'}
+        while self.tok.kind != 'EOF' and not self.tok.is_kw(end_kw, *HARD_STOP):
+            t = self.tok
+            try:
+                if self.at_word('INITIAL_STEP', 'STEP'):
+                    chart.steps.append(self.parse_step())
+                elif self.at_word('TRANSITION'):
+                    chart.transitions.append(self.parse_transition())
+                elif self.at_word('ACTION'):
+                    self.advance()
+                    name = self.expect_ident()
+                    self.expect_op(':')
+                    chart.actions.append((name, self.parse_stmt_list({end_kw}), t.line))
+                    self.end_element('END_ACTION')
+                else:
+                    raise ParseError('unexpected %r in a chart' % t.text, t)
+            except ParseError as err:
+                self.warn('skipping chart element: %s' % err.msg, err.token or t, A.Omitted)
+                if self.tok is t:
+                    self.advance()
+                while self.tok.kind != 'EOF' and not self.tok.is_kw(end_kw, *HARD_STOP) \
+                        and not self.at_word('INITIAL_STEP', 'STEP', 'TRANSITION', 'ACTION'):
+                    self.advance()
+        self.stop_words = words
+        if not any(s.initial for s in chart.steps):
+            self.warnings.append('%s: the chart has no initial step: no step is ever active'
+                                 % (self.source_name or '<st>'))
+        body, hidden = sfc.lower(chart, decls, self.timed_steps, lambda msg, line, kind=A.Omitted:
+                                 self.warnings.append(kind('%s:%s: %s' % (
+                                     self.source_name or '<st>', line, msg))))
+        decls.extend(hidden)
+        self.steps = {}
+        return body
+
+    def end_element(self, word):
+        if self.at_word(word):
+            self.advance()
+            self.accept_op(';')
+        else:
+            self.warn('missing %s' % word)
+
+    def parse_step(self):
+        line = self.tok.line
+        initial = self.advance().text.upper() == 'INITIAL_STEP'
+        step = sfc.Step(self.expect_ident(), initial, line=line)
+        self.expect_op(':')
+        while self.tok.kind != 'EOF' and not self.at_word('END_STEP'):
+            t = self.tok
+            assoc = sfc.Association(str(self.parse_designator()), line=t.line)
+            if self.accept_op('('):
+                if not self.tok.is_op(')', ','):
+                    assoc.qualifier = self.expect_ident().upper()
+                    if assoc.qualifier not in sfc.QUALIFIERS:
+                        raise ParseError('unknown action qualifier %s' % assoc.qualifier, t)
+                if self.accept_op(',') and assoc.qualifier in sfc.TIMED:
+                    assoc.duration = self.parse_expr()
+                while not self.tok.is_op(')', ';') and self.tok.kind != 'EOF':
+                    self.advance()                      # indicator variables
+                self.expect_op(')')
+            self.accept_op(';')
+            step.actions.append(assoc)
+        self.end_element('END_STEP')
+        return step
+
+    def parse_transition(self):
+        line = self.advance().line
+        priority = None
+        if self.tok.kind == 'ID' and not self.at_word('FROM'):
+            self.advance()                              # its name
+        if self.accept_op('('):
+            self.expect_ident()                         # PRIORITY
+            self.expect_op(':=')
+            priority = self.advance().value
+            self.expect_op(')')
+        if not self.at_word('FROM'):
+            raise ParseError('expected FROM, found %r' % self.tok.text, self.tok)
+        self.advance()
+        sources = self.parse_step_names()
+        self.expect_kw('TO')
+        targets = self.parse_step_names()
+        # statements that compute the condition (LD and FBD transitions of
+        # PLCopen projects): not in the standard, which has the condition only
+        before = []
+        while not self.at_assign() and not self.tok.is_op(':') and self.tok.kind != 'EOF' \
+                and not self.at_word('END_TRANSITION'):
+            stmt = self.parse_stmt(set())
+            before += [stmt] if stmt is not None else []
+        if self.at_assign():
+            self.expect_op(':=')
+            cond = self.parse_expr()
+            self.accept_op(';')
+        else:
+            self.warn('transition condition not in ST: it can hold or not at every scan')
+            cond = A.Var('__CONDITION_%d' % line)
+            while self.tok.kind != 'EOF' and not self.at_word('END_TRANSITION') \
+                    and not self.tok.is_kw(*HARD_STOP):
+                self.advance()
+        self.end_element('END_TRANSITION')
+        return sfc.Transition(sources, targets, cond, before, priority, line)
+
+    def parse_step_names(self):
+        if not self.accept_op('('):
+            return [self.expect_ident()]
+        names = []
+        while not self.tok.is_op(')'):
+            names.append(self.expect_ident())
+            if not self.accept_op(','):
+                break
+        self.expect_op(')')
+        return names
+
+    def step_variable(self, name):
+        """``<step>.X`` and ``<step>.T`` in the block of the chart."""
+        root, _, member = name.partition('.')
+        step = self.steps.get(root.upper())
+        if step is None or member.upper() not in ('X', 'T'):
+            return name
+        if member.upper() == 'X':
+            return sfc.step_flag(step)
+        self.timed_steps.add(step.upper())
+        return sfc.step_timer(step) + '.ET'
+
+    def rename_globals(self, name, decls):
+        """Siemens: ``"Motor"`` is a global tag and ``#Motor`` a variable of
+        the block; when both exist, the global one gets a name of its own."""
+        local = {v.name.upper() for v in decls} - {name.upper()}
+        for t in self.tokens[self.pos:]:
+            if t.is_kw(*HARD_STOP):
+                break
+            if t.quoted and t.text.upper() in local:
+                t.text = t.value = t.text + '_global'
+
+    def declare_fb_calls(self, decls):
+        """Siemens: the instruction used with an ``IEC_TIMER`` or
+        ``IEC_COUNTER`` (``#t.TON(...)``) gives its type; an instance that is
+        a data block of its own (``"T1".TON(...)``) is declared here."""
+        known = {v.name.upper(): v for v in decls}
+        for key, (name, fb, line) in self.fb_calls.items():
+            if key in known:
+                if known[key].type.upper() not in STD_FB_MEMBERS:
+                    known[key].type = fb
+            else:
+                self.warnings.append('%s:%s: %s is a data block of another file: modelled as a '
+                                     '%s used only here' % (self.source_name or '<st>', line,
+                                                            name, fb))
+                decls.append(A.VarDecl(name=name, type=fb, klass=A.LOCAL, line=line))
+
+    def parse_const_section(self):
+        """``CONST name := value; ... END_CONST`` (STEP 7)."""
+        self.advance()
+        decls = []
+        while self.tok.kind != 'EOF' and not self.at_word('END_CONST'):
+            start = self.tok
+            if start.kind == 'KW' and start.value in HARD_STOP:
+                self.warn('missing END_CONST')
+                return decls
+            try:
+                name = self.expect_ident()
+                self.expect_op(':=')
+                value = self.parse_expr()
+                self.expect_op(';')
+                vtype = getattr(value, 'type', 'ANY_INT')
+                vtype = {'ANY_INT': 'DINT', 'ANY_REAL': 'REAL'}.get(vtype, vtype)
+                decls.append(A.VarDecl(name=name, type=vtype, klass=A.LOCAL, init=value,
+                                       constant=True, line=start.line))
+            except ParseError as err:
+                self.warn(err.msg, err.token or start)
+                self.skip_to_semicolon()
+        self.advance()
+        return decls
 
     def parse_var_section(self):
         sec = self.advance()
         klass = VAR_SECTIONS[sec.value]
         constant = False
-        while self.tok.is_kw('CONSTANT', 'RETAIN', 'NON_RETAIN', 'PERSISTENT'):
+        while self.tok.is_kw('CONSTANT', 'RETAIN', 'NON_RETAIN', 'PERSISTENT') \
+                or (self.at_word('DB_SPECIFIC') and not self.peek().is_op(':', ',')):
             constant = constant or self.tok.value == 'CONSTANT'
             self.advance()
         decls = []
@@ -252,6 +499,8 @@ class Parser:
             self.expect_op('..')
             self.parse_expr()
             self.expect_op(')')
+        if self.siemens:
+            name = SIEMENS_FBS.get(name.upper(), name)
         return name.upper() if name.upper() in _ELEMENTARY else name
 
     def parse_initializer(self):
@@ -337,7 +586,16 @@ class Parser:
                 # e.g. "WHILE ... __CATCH": the inner construct is implicitly closed
                 return stmts
             if t.kind == 'KW' and t.value in STRAY_ENDS:
-                self.warn('ignoring unexpected %r' % t.text, t)
+                self.warn('ignoring unexpected %r' % t.text, t, A.Omitted)
+                self.advance()
+                self.accept_op(';')
+                continue
+            if self.at_word(*self.stop_words):
+                return stmts
+            if self.at_word('REGION') and not self.peek().is_op(':=', '(', '.', '['):
+                self.skip_line()                # its name is free text
+                continue
+            if self.at_word('END_REGION'):
                 self.advance()
                 self.accept_op(';')
                 continue
@@ -348,7 +606,7 @@ class Parser:
                 if stmt is not None:
                     stmts.append(stmt)
             except ParseError as err:
-                self.warn('skipping statement: %s' % err.msg, err.token or t)
+                self.warn('skipping statement: %s' % err.msg, err.token or t, A.Omitted)
                 self.skip_to_semicolon(stop_kws=terminators)
                 if self.tok is t:
                     self.advance()
@@ -384,10 +642,21 @@ class Parser:
             value = self.parse_expr()
             self.end_stmt()
             return A.Assign(target, value, line=t.line)
+        if self.siemens and self.tok.is_op('+', '-', '*', '/') and self.peek().is_op('='):
+            op = self.advance().value                           # #count += 1;
+            self.advance()
+            value = A.BinOp(op, target, self.parse_expr())
+            self.end_stmt()
+            return A.Assign(target, value, line=t.line)
         if self.tok.is_op('('):
             args = self.parse_call_args()
             self.end_stmt()
-            return A.CallStmt(str(target), tuple(args), line=t.line)
+            name = str(target)
+            inst, _, method = name.rpartition('.')
+            if self.siemens and method.upper() in SIEMENS_CALLS and inst and '.' not in inst:
+                name = inst
+                self.fb_calls.setdefault(inst.upper(), (inst, method.upper(), t.line))
+            return A.CallStmt(name, tuple(args), line=t.line)
         raise ParseError('unexpected %r after %s' % (self.tok.text, target), self.tok)
 
     def end_stmt(self):
@@ -501,6 +770,8 @@ class Parser:
     def parse_for(self):
         start = self.expect_kw('FOR')
         var = self.expect_ident()
+        while self.accept_op('.'):
+            var += '.' + self.expect_ident()
         self.expect_op(':=')
         first = self.parse_expr()
         self.expect_kw('TO')
@@ -693,7 +964,7 @@ class Parser:
                 break
         if expr is not None and str(expr) == name:
             return expr
-        return A.Var(name)
+        return A.Var(self.step_variable(name) if self.steps else name)
 
     def parse_call_args(self):
         self.expect_op('(')

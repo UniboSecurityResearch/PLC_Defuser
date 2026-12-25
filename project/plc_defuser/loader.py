@@ -147,9 +147,10 @@ def _shape(stmts):
 
 def _declarations(pou):
     # the temporaries of a Ladder translation (_TMP_*) are left out: they are
-    # generated, not declared by the user
+    # generated, not declared by the user, like the variables of a chart
     return sorted((v.klass, v.name.upper(), re.sub(r'\s+', '', str(v.type)).upper(),
-                   str(v.init)) for v in pou.vars if not v.name.upper().startswith('_TMP_'))
+                   str(v.init)) for v in pou.vars
+                  if not v.name.upper().startswith(('_TMP_', '_SFC_')))
 
 
 def differing_pous(a, b):
@@ -213,5 +214,5 @@ def _set_languages(program, xmls):
     for pou in program.pous:
         if pou.name.upper() in langs:
             pou.language = langs[pou.name.upper()]
-        elif any(v.name.startswith('_TMP_') for v in pou.vars):
+        elif pou.language == 'ST' and any(v.name.startswith('_TMP_') for v in pou.vars):
             pou.language = 'LD'

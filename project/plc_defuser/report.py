@@ -67,7 +67,12 @@ def format_report(res, verbose=False):
         for w in ver.warnings if verbose else ver.warnings[:3]:
             out.append('  note: %s' % w)
     out.append('')
-    out.append('Verdict: %s' % _MARK.get(res.verdict, res.verdict))
+    note = ''
+    if p.omitted and res.verdict == 'CLEAN':
+        note = ', and part of the program was not read: see the warnings'
+    elif ver is not None and not ver.model and res.verdict == 'BENIGN':
+        note = ' (no suspicious trigger: no formal model was built)'
+    out.append('Verdict: %s%s' % (_MARK.get(res.verdict, res.verdict), note))
     tm = res.timings
     out.append('Time: %s' % ', '.join('%s %.3fs' % (k, v) for k, v in tm.items()))
     return '\n'.join(out)

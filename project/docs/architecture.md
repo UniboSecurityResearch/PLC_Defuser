@@ -39,9 +39,12 @@ ST, the way OpenPLC Editor's code generator (`PLCGenerator.py`) does:
   `executionOrderId` of FBD bodies are supported; a function call with an
   unconnected input (or with `EN`/`ENO`) names its arguments, so the
   others keep their place;
+* the pins of a function can have any name: the result is `OUT` in OpenPLC,
+  `Out1`, the name of the function or nothing in other editors, and unnamed
+  inputs are taken in their order;
 * a contact with nothing connected on its left gets no power flow (FALSE),
-  with a warning; `jump`, `label` and `return` elements are not translated,
-  with a warning.
+  with a warning, and so does a ring of contacts; `jump`, `label` and
+  `return` elements are not translated, with a warning.
 
 Every POU keeps the language of its original body, so the Trigger Detector
 and the requirement extraction know which ones were Ladder. ST bodies are
@@ -81,6 +84,31 @@ contacts or connectors.
 generated ST and on their behaviour over several scans. `F_TRIG` follows
 matiec (OpenPLC's compiler): no pulse on the first scan.
 
+## Sequential function charts
+
+An SFC body of a PLCopen project becomes the textual form of the chart
+(`STEP`, `TRANSITION`, `ACTION`), as in OpenPLC Editor. Selection and
+simultaneous sequences and jumps are resolved into the steps before and after
+each transition; conditions and actions can be in ST, in LD or in FBD.
+`st/sfc.py` then replaces a chart, from a project or from an `.st` file, with
+the ST statements that execute one scan of it, so the CFG, the Trigger
+Detector and the formal model treat it like any other program. The step
+flags (`_SFC_X_<step>`) are state variables: an action of a step is a State
+Dependency, as a branch of a `CASE` on a state variable is.
+
+The statements follow the C code that the matiec of OpenPLC generates, for all
+the qualifiers (`N R S L D P P0 P1 SD DS SL`) and for transition priorities.
+Two points of it differ from what one may expect: an action is not executed a
+last time when its step is left, and a `P` action of the initial step is not
+executed in the first scan. The matiec of Beremiz differs in this and in other
+points. The translation was compared with the compiled C on 300 random charts,
+60 scans each, with the same values of all variables after every scan; five of
+them, enough to notice nine deliberate faults in the translation, are in
+`tests/sfc_matiec.json`.
+
+`<step>.X` and `<step>.T` can be read in conditions and actions, for every step
+(that matiec accepts them only for the initial one).
+
 ## ST parser
 
 `st/lexer.py` and `st/parser.py` parse IEC 61131-3 Structured Text as
@@ -95,9 +123,22 @@ exception handling (Fig. 10). Operator precedence follows IEC 61131-3 (`NOT`
 binds tighter than comparisons, `AND` tighter than `XOR` tighter than `OR`).
 Syntax errors and malformed literals (`2#102`, `T#5.5`) are reported as
 warnings and the parser resumes at the next statement, so a broken POU does
-not hide the others. OpenPLC's `(*DBG: … *)` lines are dropped before
+not hide the others. The warnings about code that is left out
+(`Program.omitted`) keep the program from being called benign. OpenPLC's `(*DBG: … *)` lines are dropped before
 tokenising. Expressions are printed back with the parentheses that keep
 their structure (`a - (b + c)`).
+
+### Siemens SCL
+
+Sources of STEP 7 and TIA Portal are recognised by their contents
+(`ORGANIZATION_BLOCK`, `#name`, quoted names ...). In them, `"name"` and
+`#name` are identifiers (characters that ST does not allow become `_`);
+elsewhere double quotes still delimit a string. `ORGANIZATION_BLOCK` is read
+as `PROGRAM`; block attributes, `BEGIN`, `REGION`, `CONST` sections, `+=` and the
+IEC timers and counters of TIA Portal (`TON_TIME`, `CTU_INT`, `#t.TON(...)`)
+are supported. Data blocks are not modelled: their variables can hold any
+value, with a warning. STL sources and the XML files of TIA Portal are not
+read.
 
 ## CFG builder
 

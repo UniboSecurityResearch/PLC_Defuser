@@ -42,6 +42,7 @@ from .requirements import RequirementEncoder, load_spec
 from .symexec import Executor, simulate
 
 LLB, BENIGN, INCONCLUSIVE = 'LLB', 'BENIGN', 'UNKNOWN'
+NO_TRIGGER_NOTE = 'no suspicious trigger: formal verification skipped'
 GUIDED_SPEC_NOTE = ('the guided verification checks the suspicious blocks only: the '
                     'requirements (--spec) are checked by the standalone verification')
 
@@ -449,9 +450,9 @@ class Verifier:
         self.models = []
         self._mode_scope = self.scope
         if not detection.triggers:
-            return VerificationResult(self.program.source_name, 'guided', BENIGN, [],
+            return VerificationResult(self.program.source_name, 'guided', self._benign(), [],
                                       self.backend, time.perf_counter() - t0,
-                                      warnings=['no suspicious trigger: formal verification skipped'])
+                                      warnings=self.warnings + [NO_TRIGGER_NOTE])
         callees = _call_graph(self.pcfg)
         decide = self.targets in ('auto', 'decide')
         results = []
@@ -602,13 +603,27 @@ class Verifier:
                 return out
             ts = rebuild(ts.unroll * 2)
 
+    def _benign(self):
+        """BENIGN, unless part of the program is missing from the analysis:
+        a bomb there would go unnoticed."""
+        if not self.program.omitted:
+            return BENIGN
+        self.warnings.insert(0, 'part of the program is not in the analysis (%s): no bomb was '
+                             'found in the rest, which does not make the program benign'
+                             % self._omissions())
+        return INCONCLUSIVE
+
+    def _omissions(self):
+        items = self.program.omitted
+        return items[0] + (' and %d more' % (len(items) - 1) if len(items) > 1 else '')
+
     def _result(self, mode, results, t0):
         if any(r.result == REACHABLE for r in results):
             verdict = LLB
         elif any(r.result == UNKNOWN for r in results):
             verdict = INCONCLUSIVE
         else:
-            verdict = BENIGN
+            verdict = self._benign()
         model = {'scope': self._mode_scope, 'models': len(self.models),
                  'inputs': max([len(ts.inputs) for ts in self.models] or [0]),
                  'states': max([len(ts.states) for ts in self.models] or [0]),

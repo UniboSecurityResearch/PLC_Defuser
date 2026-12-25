@@ -157,6 +157,10 @@ python -m plc_defuser st           <plc.xml> [-o out.st] [--ld-order rung|openpl
   and the JSON output to some POUs; the Neo4j export holds the whole program.
 * `st` prints the Structured Text translation of a PLCopen XML project.
 
+A program that could be read only in part (a body in Instruction List, a
+statement that is not ST ...) is never reported as benign: if no bomb is found
+in the rest, the verdict is inconclusive and names what is missing.
+
 Exit status: 0 benign (`--mode static`: no suspicious trigger), 2 ladder
 logic bomb (`--mode static`: suspicious), 3 inconclusive, 1 error (missing
 file, invalid option, samples that `evaluate` could not analyse, no

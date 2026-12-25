@@ -333,6 +333,13 @@ class Configuration:
     global_vars: List[VarDecl] = field(default_factory=list)
 
 
+class Omitted(str):
+    """A warning about a part of the program that the analysis does not
+    contain (a body in an unsupported language, a statement that cannot be
+    read ...): what is not there cannot be reported, so the program cannot
+    be called benign."""
+
+
 @dataclass
 class Program:
     """A compilation unit: every POU found in a .st file or PLCopen project."""
@@ -342,6 +349,11 @@ class Program:
     source: str = ''
     source_name: str = ''
     warnings: List[str] = field(default_factory=list)
+
+    @property
+    def omitted(self):
+        """The warnings about code that is not in the analysis."""
+        return [w for w in self.warnings if isinstance(w, Omitted)]
 
     def pou(self, name):
         key = name.upper()

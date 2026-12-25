@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List
 
 from ..st import ast as A
-from ..stdlib import STD_FB_MEMBERS, TIMER_FBS, COUNTER_FBS
+from ..stdlib import STD_FB_MEMBERS, TIMER_FBS, COUNTER_FBS, FB_INPUT_ALIASES
 from .terms import (TermManager, BOOL, I32, I64, F32, F64, iec_sort, default_value,
                     coerce_value)
 
@@ -236,7 +236,10 @@ class Executor:
             self._declare(key, v, kind, None)
         if roots is None:
             roots = prog.root_programs()
-        self.roots = [r for r in roots if r is not None]
+        self.roots = []
+        for r in roots:                 # a name declared twice is one program: the first
+            if r is not None and r.name.upper() not in [p.name.upper() for p in self.roots]:
+                self.roots.append(r)
         for p in self.roots:
             self.ts.roots.append(p.name)
             self._declare_instance(p, p.name.upper(), program=True)
@@ -331,12 +334,33 @@ class Executor:
             else:
                 kind = 'state'
             self._declare(key, v, kind, names)
+        for key in self._free_loop_variables(pou, names, prefix):
+            self.sorts[key], self.kinds[key], self.inits[key] = I32, 'input', self.tm.default(I32)
         if not program or pou.kind == 'FUNCTION_BLOCK':
             for m in ('EN', 'ENO'):
                 key = '%s.%s' % (prefix, m)
                 self.sorts[key] = BOOL
                 self.kinds[key] = 'state'
                 self.inits[key] = self.tm.true if m == 'EN' else self.tm.false
+
+    def _free_loop_variables(self, pou, names, prefix):
+        """Keys of the FOR variables of ``pou`` without a usable declaration
+        (e.g. a global variable declared in another file). They are added to
+        ``names`` and become integers with any value before the loop."""
+        out = []
+        for s in A.walk_stmts(pou.body):
+            if not isinstance(s, A.For):
+                continue
+            parts = s.var.upper().split('.')
+            base = names.get(parts[0]) or self.global_keys.get(parts[0])
+            if base is None:
+                base = names[parts[0]] = '%s.%s' % (prefix, parts[0])
+            key = '.'.join([base] + parts[1:])
+            if key not in self.sorts and key not in out:
+                self.warn('loop variable %s of %s is not declared as a number: modelled as a '
+                          'DINT with any value before the loop' % (s.var, pou.name))
+                out.append(key)
+        return out
 
     # ------------------------------------------------------------ scan cycle
     def start_scan(self, state_values=None, input_values=None):
@@ -609,7 +633,20 @@ class Executor:
             for a in call.args:
                 if a.output and a.name and a.name.upper() == 'ENO':
                     self.write_var(frame, a.value, en, g)
+                elif a.output and a.name and not (pou is not None and pou.kind == 'FUNCTION'):
+                    # an output of a function whose code is not in the file
+                    if a.name.upper() == 'OUT':
+                        self.write_var(frame, a.value, tm.not_(result) if a.negated
+                                       and result.sort.is_bool else result, g)
+                    else:
+                        self._free(self.resolve(frame, a.value.name)
+                                   if isinstance(a.value, A.Var) else None, g)
         return result
+
+    def _free(self, key, g):
+        """The variable ``key`` takes any value."""
+        if key in self.sorts:
+            self.write(key, self.nondet(self.sorts[key]), g)
 
     def std_function(self, name, args, vals, frame, g):
         tm = self.tm
@@ -725,6 +762,10 @@ class Executor:
         self.inits[rkey] = tm.default(rs)
         self.env[rkey] = self.inits[rkey]
         created.append(rkey)
+        for key in self._free_loop_variables(pou, names, prefix):
+            self.sorts[key], self.inits[key] = I32, tm.default(I32)
+            self.env[key] = self.nondet(I32, 'unk')
+            created.append(key)
         inputs = [v for v in pou.vars if v.klass in (A.INPUT, A.INOUT)]
         pos = 0
         for a in args:
@@ -775,6 +816,7 @@ class Executor:
                                                                   'QD', 'CDT', 'BUSY')]
         else:
             inputs = [v.name.upper() for v in user.vars if v.klass in (A.INPUT, A.INOUT)]
+        aliases = FB_INPUT_ALIASES.get(std, {})
         pos = 0
         for a in stmt.args:
             if a.output or (a.name and a.name.upper() == 'EN'):
@@ -784,9 +826,11 @@ class Executor:
             pos += a.name is None
             if member is None:
                 continue
-            mk = '%s.%s' % (key, member)
+            mk = '%s.%s' % (key, aliases.get(member, member))
             if mk in self.sorts:
                 self.write(mk, self.ev(a.value, frame, g), g)
+            elif self._is_instance(mk):
+                self._copy_instance(self._actual_instance(frame, a.value), mk, g, stmt.name)
             else:
                 self.warn('unknown input %s of %s' % (member, stmt.name))
         self.flush_exceptions(frame, g, stmt.line)
@@ -800,7 +844,7 @@ class Executor:
             names = self.frame_names[key]
             self.exec_block(user.body, Frame(user, key, names, tm), gcall)
             self._copy_back(user, stmt.args, frame,
-                            lambda m: self.env['%s.%s' % (key, m)], g)
+                            lambda m: self.env['%s.%s' % (key, m)], g, key)
         for a in stmt.args:
             if a.output and a.name:
                 mk = '%s.%s' % (key, a.name.upper())
@@ -809,7 +853,30 @@ class Executor:
                     self.write_var(frame, a.value, tm.not_(v) if a.negated else v, g)
         return gcall
 
-    def _copy_back(self, pou, args, frame, value_of, g):
+    def _is_instance(self, key):
+        """Whether ``key`` is a function block instance (its members have
+        sorts, the instance itself has none)."""
+        return key is not None and key not in self.sorts and (
+            key in getattr(self, 'std_types', {}) or any(p == key for p, _ in self.instances))
+
+    def _actual_instance(self, frame, e):
+        key = self.resolve(frame, e.name) if isinstance(e, A.Var) else None
+        return key if self._is_instance(key) else None
+
+    def _copy_instance(self, src, dst, g, where):
+        """A function block instance passed to a POU: all its members."""
+        if src is None or dst is None:
+            self.warn('a function block passed to %s is not declared in the file: its members '
+                      'can hold any value' % where)
+            for k in [k for k in self.sorts if dst is not None and k.startswith(dst + '.')]:
+                self._free(k, g)
+            return
+        for k in [k for k in self.sorts if k.startswith(src + '.')]:
+            other = dst + k[len(src):]
+            if other in self.sorts:
+                self.write(other, self.env.get(k, self.inits[k]), g)
+
+    def _copy_back(self, pou, args, frame, value_of, g, prefix=None):
         """VAR_IN_OUT parameters are passed by reference: the value the POU
         leaves in them is written back to the actual argument."""
         params = [v for v in pou.vars if v.klass in (A.INPUT, A.INOUT)]
@@ -824,7 +891,10 @@ class Executor:
                 params[pos].name.upper() if pos < len(params) else None)
             pos += a.name is None
             if name in inouts:
-                if isinstance(a.value, A.Var):
+                formal = self.frame_names.get(prefix, {}).get(name) if prefix else None
+                if formal is not None and self._is_instance(formal):
+                    self._copy_instance(formal, self._actual_instance(frame, a.value), g, pou.name)
+                elif isinstance(a.value, A.Var):
                     self.write_var(frame, a.value, value_of(name), g)
                 else:
                     self.warn('VAR_IN_OUT %s of %s bound to an expression' % (name, pou.name))

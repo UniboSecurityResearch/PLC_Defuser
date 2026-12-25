@@ -2,6 +2,10 @@
 known without user code; conditions that only activate them are not
 suspicious), plus the retentive timer TONR of some vendors."""
 
+# blocks of TIA Portal with the same behaviour
+SIEMENS_FBS = {'TON_TIME': 'TON', 'TOF_TIME': 'TOF', 'TP_TIME': 'TP', 'TONR_TIME': 'TONR',
+               'TON_LTIME': 'TON', 'TOF_LTIME': 'TOF', 'TP_LTIME': 'TP', 'TONR_LTIME': 'TONR',
+               'CTU_INT': 'CTU', 'CTD_INT': 'CTD', 'CTUD_INT': 'CTUD'}
 TIMER_FBS = {'TON', 'TOF', 'TP', 'TONR', 'RTC'}
 COUNTER_FBS = {'CTU', 'CTD', 'CTUD', 'CTU_DINT', 'CTD_DINT', 'CTUD_DINT', 'CTU_LINT',
                'CTD_LINT', 'CTUD_LINT', 'CTU_UDINT', 'CTD_UDINT', 'CTUD_UDINT',
@@ -24,7 +28,13 @@ STD_FB_MEMBERS = {
     'RS': {'Q1': 'BOOL', 'S': 'BOOL', 'R1': 'BOOL'},
     'SEMA': {'BUSY': 'BOOL', 'CLAIM': 'BOOL', 'RELEASE': 'BOOL'},
 }
+# names that other editors (CODESYS, IEC 61131-3 2nd edition) give to the same inputs
+FB_INPUT_ALIASES = {
+    'SR': {'SET1': 'S1', 'RESET': 'R'}, 'RS': {'SET': 'S', 'RESET1': 'R1'},
+    'CTU': {'RESET': 'R'}, 'CTD': {'LOAD': 'LD'}, 'CTUD': {'RESET': 'R', 'LOAD': 'LD'},
+}
 for _n in COUNTER_FBS:
     if _n not in STD_FB_MEMBERS:
         base = _n.split('_')[0]
         STD_FB_MEMBERS[_n] = dict(STD_FB_MEMBERS[base], CV=_n.split('_')[1], PV=_n.split('_')[1])
+        FB_INPUT_ALIASES[_n] = FB_INPUT_ALIASES[base]
