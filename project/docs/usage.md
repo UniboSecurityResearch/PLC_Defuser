@@ -134,6 +134,18 @@ python -m plc_defuser cfg          <program> [--pou NAME] [--dot cfg.dot] [--jso
 python -m plc_defuser st           <plc.xml> [-o out.st] [--ld-order rung|openplc]
 ```
 
+The programs can be:
+
+* PLCopen XML projects (`.xml`) with bodies in LD, FBD, ST or SFC;
+* Structured Text (any other file): IEC 61131-3 as OpenPLC and CODESYS write
+  it, sequential function charts in textual form included, or Siemens SCL,
+  which is recognised by its contents.
+
+Instruction List, STL and the XML files of TIA Portal are not read (see
+[architecture.md](architecture.md#siemens-scl)).
+
+The commands:
+
 * `analyze` runs the pipeline on one program. A sample directory of the
   datasets holds `plc.xml` and the `.st` file that OpenPLC Editor generated
   from it. `plc.xml` is analysed unless `--prefer st` is

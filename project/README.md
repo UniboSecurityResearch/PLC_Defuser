@@ -8,7 +8,7 @@ Graph and model checking* (Computers & Security 169, 2026, 104983).
 
 | Path | Contents |
 |------|----------|
-| `plc_defuser/` | the tool: PLCopen/Ladder front end, ST parser, CFG builder, Trigger Detector, translation, model checking, dataset evaluation |
+| `plc_defuser/` | the tool: PLCopen front end (Ladder, FBD, SFC), ST parser, CFG builder, Trigger Detector, translation, model checking, dataset evaluation |
 | `docs/` | [documentation](docs/README.md) |
 | `tests/` | unit tests, regression tests and checks on dataset samples |
 | `libs/linux/` | native library of the Intrepid model checker (intrepyd 0.11.0, BSD 3-Clause, CPython 3.9, Linux x86-64) with its license |

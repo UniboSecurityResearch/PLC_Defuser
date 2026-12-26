@@ -35,7 +35,9 @@ from typing import List, Optional, Tuple
 from . import ast as A
 from .exprutil import is_true, is_false, negate
 
-MAX_TIME = A.Const(2073600000.0, 'TIME', 'T#24d')       # longer than any 32-bit TIME used
+# preset of the timers that only measure a time: close to the longest TIME of
+# 32 bits, 24.8 days
+MAX_TIME = A.Const(2073600000.0, 'TIME', 'T#24d')
 QUALIFIERS = ('N', 'R', 'S', 'L', 'D', 'P', 'P0', 'P1', 'SD', 'DS', 'SL')
 TIMED = ('L', 'D', 'SD', 'DS', 'SL')
 

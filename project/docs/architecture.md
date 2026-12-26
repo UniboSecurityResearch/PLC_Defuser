@@ -4,8 +4,8 @@
 
 | Component (Fig. 7) | Module |
 |----------------|--------|
-| PLCopen XML parsing and LD translation (Sec. 5.4, Algorithm 2) | `plc_defuser/plcopen.py`, `loader.py` |
-| ST parsing | `plc_defuser/st/` (hand-written lexer and recursive-descent parser with error recovery) |
+| PLCopen XML parsing and translation of LD (Sec. 5.4, Algorithm 2), FBD and SFC bodies | `plc_defuser/plcopen.py`, `loader.py` |
+| ST parsing | `plc_defuser/st/` (hand-written lexer and recursive-descent parser with error recovery; `sfc.py` turns charts into ST) |
 | ① CFG builder (Algorithm 1) | `plc_defuser/cfg/` (in memory; `neo4j_export.py` mirrors it in Neo4j) |
 | ② Trigger Detector (six categories) | `plc_defuser/dataflow.py`, `triggers.py` |
 | ③ PLC program translation | `plc_defuser/formal/symexec.py` (transition system of a scan cycle), `terms.py` |
@@ -124,9 +124,9 @@ binds tighter than comparisons, `AND` tighter than `XOR` tighter than `OR`).
 Syntax errors and malformed literals (`2#102`, `T#5.5`) are reported as
 warnings and the parser resumes at the next statement, so a broken POU does
 not hide the others. The warnings about code that is left out
-(`Program.omitted`) keep the program from being called benign. OpenPLC's `(*DBG: … *)` lines are dropped before
-tokenising. Expressions are printed back with the parentheses that keep
-their structure (`a - (b + c)`).
+(`Program.omitted`) keep the program from being called benign. OpenPLC's
+`(*DBG: … *)` lines are dropped before tokenising. Expressions are printed
+back with the parentheses that keep their structure (`a - (b + c)`).
 
 ### Siemens SCL
 

@@ -5,8 +5,9 @@ The parser builds the AST defined in :mod:`plc_defuser.st.ast`. It accepts
 complete OpenPLC programs (``PROGRAM``, ``FUNCTION_BLOCK``, ``FUNCTION``,
 ``CONFIGURATION``) and the blocks of Siemens SCL (an ``ORGANIZATION_BLOCK``
 is read as a ``PROGRAM``), replaces sequential function charts with the
-statements they execute (:mod:`plc_defuser.st.sfc`), and recovers from local syntax errors: the offending
-statement is skipped and a warning is recorded in ``Program.warnings``.
+statements they execute (:mod:`plc_defuser.st.sfc`), and recovers from local
+syntax errors: the offending statement is skipped and a warning is recorded
+in ``Program.warnings``.
 """
 
 from . import ast as A
