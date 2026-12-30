@@ -11,14 +11,16 @@ import xml.etree.ElementTree as ET
 from .st import parse_program
 from .plcopen import plcopen_to_st, pou_languages, PLCopenError
 
-_DBG_LINE = re.compile(r'(?m)^\s*\(\*DBG:.*$')
+_DBG_LINE = re.compile(r'(?m)^\(\*DBG:.*\*\)$')
 
 
 def read_st(path):
-    with open(path, 'r', errors='replace') as f:
+    with open(path, 'r', encoding='utf-8-sig', errors='replace') as f:
         text = f.read()
     # OpenPLC appends C debugger code inside "(*DBG: ... *)" comments, which
-    # may contain "*)" sequences: drop those lines before tokenising.
+    # may contain "*)" sequences. Its runtime takes the lines that start and
+    # end in this way out of the program before compiling it; any other line is
+    # part of the program.
     return _DBG_LINE.sub('', text)
 
 
@@ -49,7 +51,7 @@ def _is_plcopen(path):
     try:
         for _, elem in ET.iterparse(path, events=('start',)):
             return elem.tag.split('}')[-1] == 'project'
-    except ET.ParseError:
+    except (ET.ParseError, LookupError):        # LookupError: unknown encoding
         return True                   # reported as malformed when it is loaded
     return False
 
@@ -209,7 +211,7 @@ def _set_languages(program, xmls):
         try:
             langs = {k.upper(): v for k, v in pou_languages(xml).items() if k}
             break
-        except ET.ParseError:
+        except (ET.ParseError, LookupError):
             continue
     for pou in program.pous:
         if pou.name.upper() in langs:

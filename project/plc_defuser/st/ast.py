@@ -7,8 +7,11 @@ translator that produces the formal model (model checking), so both stages
 always reason about exactly the same program.
 """
 
+import re
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
+
+from ..stdlib import STD_FB_MEMBERS
 
 
 # --------------------------------------------------------------------------
@@ -289,6 +292,17 @@ class VarDecl:
                 'location': self.location}
 
 
+def _named(index, count, decls, name):
+    """The first of the declarations that ``decls()`` gives called ``name``, or
+    None. ``index`` keeps them by name until their ``count`` changes."""
+    if index.get('') != count:
+        index.clear()
+        for v in decls():
+            index.setdefault(v.name.upper(), v)
+        index[''] = count
+    return index.get(name.upper()) if name else None
+
+
 @dataclass
 class Pou:
     kind: str                           # PROGRAM | FUNCTION_BLOCK | FUNCTION
@@ -299,13 +313,10 @@ class Pou:
     language: str = 'ST'                # language of the original body (ST, LD, FBD, ...)
     line: int = 0
     end_line: int = 0
+    _by_name: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def var(self, name):
-        key = name.upper()
-        for v in self.vars:
-            if v.name.upper() == key:
-                return v
-        return None
+        return _named(self._by_name, len(self.vars), lambda: self.vars, name)
 
     def vars_of(self, *klasses):
         return [v for v in self.vars if v.klass in klasses]
@@ -349,11 +360,19 @@ class Program:
     source: str = ''
     source_name: str = ''
     warnings: List[str] = field(default_factory=list)
+    # block -> the initial values of its instances (see formal/symexec.py)
+    first_values: dict = field(default_factory=dict, repr=False, compare=False)
+    _shared: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
     def omitted(self):
         """The warnings about code that is not in the analysis."""
         return [w for w in self.warnings if isinstance(w, Omitted)]
+
+    def shared_var(self, name):
+        """The global variable ``name``, or None."""
+        count = len(self.global_vars) + sum(len(c.global_vars) for c in self.configurations)
+        return _named(self._shared, count, self.shared_vars, name)
 
     def pou(self, name):
         key = name.upper()
@@ -361,6 +380,13 @@ class Program:
             if p.name.upper() == key:
                 return p
         return None
+
+    def shared_vars(self):
+        """The global variables, each once."""
+        found = {id(v): v for v in self.global_vars}
+        for conf in self.configurations:
+            found.update((id(v), v) for v in conf.global_vars)
+        return list(found.values())
 
     def root_programs(self):
         """Programs actually instantiated by a configuration (or every
@@ -430,26 +456,140 @@ def expr_vars(expr):
     return out
 
 
+def nested_blocks(stmt):
+    """The statement lists directly inside a statement."""
+    if isinstance(stmt, (If, Case)):
+        bodies = [body for _, body in (stmt.branches if isinstance(stmt, If) else stmt.cases)]
+        return bodies + ([stmt.else_body] if stmt.else_body else [])
+    if isinstance(stmt, (While, For, Repeat)):
+        return [stmt.body]
+    if isinstance(stmt, Try):
+        return [stmt.body, stmt.catch_body, stmt.finally_body]
+    return []
+
+
 def walk_stmts(stmts):
     """Yields every statement (recursively, pre-order)."""
     for s in stmts:
         yield s
-        if isinstance(s, If):
-            for _, body in s.branches:
-                yield from walk_stmts(body)
-            if s.else_body:
-                yield from walk_stmts(s.else_body)
-        elif isinstance(s, Case):
-            for _, body in s.cases:
-                yield from walk_stmts(body)
-            if s.else_body:
-                yield from walk_stmts(s.else_body)
-        elif isinstance(s, (While, For, Repeat)):
-            yield from walk_stmts(s.body)
-        elif isinstance(s, Try):
-            yield from walk_stmts(s.body)
-            yield from walk_stmts(s.catch_body)
-            yield from walk_stmts(s.finally_body)
+        for block in nested_blocks(s):
+            yield from walk_stmts(block)
+
+
+def plain_name(name):
+    """``name`` without indices and pointer marks: ``fbs[2].run^`` is
+    ``fbs.run``."""
+    while '[' in name:
+        name, before = re.sub(r'\[[^\[\]]*\]', '', name), name
+        if name == before:
+            break
+    return name.replace('^', '')
+
+
+def calls(pou):
+    """``[(name, arguments)]`` of the calls in ``pou``: functions and block
+    instances."""
+    out = []
+    for s in walk_stmts(pou.body):
+        if isinstance(s, CallStmt):
+            out.append((s.name, s.args))
+        out += [(c.name, c.args) for e in stmt_exprs(s) for c in walk_expr(e) if isinstance(c, Call)]
+    return out
+
+
+def called_names(pou):
+    """The names that ``pou`` calls."""
+    return [name for name, _ in calls(pou)]
+
+
+def _variable(program, pou, name):
+    """The declaration of the variable ``name`` for the code of ``pou``."""
+    v = pou.var(name)
+    if v is None or v.klass == EXTERNAL:
+        v = program.shared_var(name) or v
+    return v
+
+
+def callee(program, pou, name):
+    """The user POU that the call ``name(...)`` in ``pou`` runs: the type of an
+    instance (``fb1``, ``fb1.inner``, ``fbs[2]``), which can have the name of
+    another POU, or a function; None if it is not in the program."""
+    parts = plain_name(name).split('.')
+    if len(parts) == 1:
+        v = _variable(program, pou, parts[0])
+        kind = (v.type or '').upper().rpartition(' OF ')[2] if v is not None else ''
+        if kind not in STD_FB_MEMBERS and program.pou(kind) is None:
+            return program.pou(name)
+    holder = pou
+    for i, part in enumerate(parts[1:] if parts[0].upper() == 'THIS' else parts):
+        v = _variable(program, pou, part) if i == 0 else holder.var(part)
+        holder = program.pou((v.type or '').rpartition(' OF ')[2]) if v is not None else None
+        if holder is None:
+            return None
+    return holder if holder is not pou else None
+
+
+def in_out_arguments(called, args):
+    """``[(parameter, value)]``: what a call of the POU ``called`` gives to its
+    VAR_IN_OUT parameters."""
+    params = [v for v in called.vars if v.klass in (INPUT, INOUT)]
+    out, pos = [], 0
+    for a in args:
+        if a.output:
+            continue
+        param = called.var(a.name) if a.name else params[pos] if pos < len(params) else None
+        pos += a.name is None
+        if param is not None and param.klass == INOUT:
+            out.append((param, a.value))
+    return out
+
+
+def written_names(pou, program, _known=None):
+    """Names (upper case) of the variables that the code of ``pou`` writes:
+    assignments, output bindings of the calls, loop and exception variables,
+    the block instances that it calls, and the arguments of the VAR_IN_OUT
+    parameters that the callee writes."""
+    # POU -> its names; a POU that calls itself finds those known so far
+    known = {} if _known is None else _known
+    out = known[pou.name.upper()] = set()
+
+    def target(e):
+        while isinstance(e, Index):
+            e = e.base
+        if isinstance(e, Var):          # %QX0.0 is one name
+            out.add((e.name if e.name.startswith('%') else e.name.split('.')[0]).upper())
+
+    def call(name, args):
+        for a in args:
+            if a.output:
+                target(a.value)
+        called = callee(program, pou, name)
+        if called is None or called.kind != 'FUNCTION':
+            out.add(plain_name(name).split('.')[0].upper())
+        given = in_out_arguments(called, args) if called is not None else []
+        if not given:
+            return
+        inside = known.get(called.name.upper())
+        if inside is None:
+            inside = written_names(called, program, known)
+        for param, value in given:
+            if param.name.upper() in inside:
+                target(value)
+
+    for s in walk_stmts(pou.body):
+        if isinstance(s, Assign):
+            target(s.target)
+        elif isinstance(s, CallStmt):
+            call(s.name, s.args)
+        elif isinstance(s, For):
+            out.add(s.var.split('.')[0].upper())
+        elif isinstance(s, Try) and s.catch_var:
+            out.add(s.catch_var.split('.')[0].upper())
+        for e in stmt_exprs(s):
+            for c in walk_expr(e):
+                if isinstance(c, Call):
+                    call(c.name, c.args)
+    return out
 
 
 def stmt_calls(stmt):

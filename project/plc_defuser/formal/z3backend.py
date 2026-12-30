@@ -136,6 +136,8 @@ class Z3Translator:
             return z3.If(a[1] == zero, zero, r)
         if op == 'neg':
             return z3.fpNeg(a[0]) if t.sort.is_float else -a[0]
+        if op == 'rint':
+            return z3.fpRoundToIntegral(RNE, a[0])
         if op == 'cast':
             return self._cast(a[0], t.args[0].sort, t.sort)
         raise ValueError('cannot translate %s' % op)
@@ -153,7 +155,12 @@ class Z3Translator:
             f = z3.fpSignedToFP if src.signed else z3.fpUnsignedToFP
             return f(RNE, x, _sort(dst))
         if src.is_float and dst.is_int:
-            conv = (z3.fpToSBV if dst.signed else z3.fpToUBV)(RTZ, x, z3.BitVecSort(dst.width))
+            # through 64 bits: a value that does not fit in a smaller type
+            # wraps around, as in the simulation (SMT-LIB leaves it open)
+            conv = z3.Extract(dst.width - 1, 0, z3.fpToSBV(RTZ, x, z3.BitVecSort(64)))
+            if dst.width == 64 and not dst.signed:
+                conv = z3.If(z3.fpGEQ(x, z3.FPVal(2.0 ** 63, x.sort())),
+                             z3.fpToUBV(RTZ, x, z3.BitVecSort(64)), conv)
             bad = z3.Or(z3.fpIsNaN(x), z3.fpIsInf(x))
             return z3.If(bad, z3.BitVecVal(0, dst.width), conv)
         if src.is_float and dst.is_float:

@@ -8,10 +8,15 @@ the analysis.
 
 In the sources of Siemens SCL (TIA Portal, STEP 7) ``"Motor 1"`` and
 ``#speed`` are names, not a string and an operator: see :func:`is_siemens`.
+
+Pragmas are not in the token list. Those that change what the program does
+(C code, conditional compilation) are reported: see :func:`pragma_code`.
 """
 
 import re
 from dataclasses import dataclass
+
+from .ast import Omitted
 
 KEYWORDS = {
     'PROGRAM', 'END_PROGRAM', 'FUNCTION_BLOCK', 'END_FUNCTION_BLOCK',
@@ -91,7 +96,7 @@ _NUMBER = re.compile(
     r'|(?P<real>\d[\d_]*\.\d[\d_]*(?:[eE][+-]?\d+)?|\d[\d_]*[eE][+-]?\d+)'
     r'|(?P<int>\d[\d_]*)')
 _TIME_BODY = re.compile(r'[-+]?[0-9_.]+[A-Za-z_0-9.]*')
-_DIRECT = re.compile(r'%[IQM][XBWDL]?[0-9.]+', re.IGNORECASE)
+_DIRECT = re.compile(r'%[IQM][XBWDL]?(?:\*|[0-9.]+)', re.IGNORECASE)
 
 TIME_PREFIXES = {'T', 'TIME', 'LT', 'LTIME'}
 STRING_PREFIXES = {'STRING', 'WSTRING', 'CHAR', 'WCHAR'}
@@ -102,6 +107,12 @@ _SIEMENS = re.compile(
     r'^[ \t]*(?:ORGANIZATION_BLOCK|DATA_BLOCK)\b|^[ \t]*(?:FUNCTION_BLOCK|FUNCTION|TYPE)[ \t]+"'
     r'|(?<![\w#])#(?:"|[^\W\d])', re.IGNORECASE | re.MULTILINE)
 _NOT_CODE = re.compile(r"\(\*.*?\*\)|/\*.*?\*/|//[^\n]*|'(?:[^'$\n]|\$.)*'", re.DOTALL)
+# free text after REGION and TITLE = at the start of a line; ``region := 1;``,
+# ``region[1] := 2;`` and ``region(x := 3);`` are code, ``REGION (1) Init`` is not
+_FREE_TEXT = re.compile(r'TITLE[ \t]*=|REGION\b(?![ \t]*(?:[:,;.]|(?=[\[(])(?!(?:\([^()\n]*\)|\[[^\[\]\n]*\])'
+                        r'[ \t]*(?:[^\s.:;,]|$))))', re.IGNORECASE | re.MULTILINE)
+# after one of these words or an operator the line goes on: region is a variable
+_UNFINISHED = {'IF', 'ELSIF', 'WHILE', 'UNTIL', 'CASE', 'FOR', 'TO', 'BY', 'AND', 'OR', 'XOR', 'NOT', 'MOD', 'DIV'}
 _SIEMENS_NAME = re.compile(r'#?"([^"\n]+)"|#([^\W\d]\w*)')
 
 
@@ -112,10 +123,71 @@ def is_siemens(text):
     return _SIEMENS.search(_NOT_CODE.sub(' ', text)) is not None
 
 
+# the CODESYS and TwinCAT pragmas without code: ``attribute`` and what it says, or
+# one of the other words and a text; ``flag = 1``, ``error();`` or
+# ``info: return;`` is C code
+_ATTRIBUTE_PRAGMAS = re.compile(
+    r'\s*(?:attribute(?!\s*(?:[^\s\w"\u2018-\u201f-]|-[\s>=-]))[^;]*'
+    r'|(?:attribute|region|endregion|warning|error|info|text|flag|define|undefine|library|analysis|implicit|'
+    r'symbol|enable\s+code\s+generation)\b(?:(?!\+\+|--|:\s*(?-i:(?:return|goto)\b(?:[^;]*;|\s*[*-]?[\w.]*(?:\s*[-+*/%]\s*[\w.]+)*\s*$)|(?:break|continue)'
+    r'\s*(?:;|$)))[^=();{}]|:=(?=\s*"))*);?\s*', re.IGNORECASE)
+_CONDITIONAL_PRAGMAS = re.compile(r'\s*(?:IF|ELSIF|ELSE|END_IF)\b[^;]*$', re.IGNORECASE)
+_C_TEXT = re.compile(r'"(?:[^"\\\n]|\\.)*\\?"?|\'(?:[^\'\\\n]|\\.)*\\?\'?|/\*.*?\*/|//[^\n]*', re.DOTALL)
+_SETTING = re.compile(r'\s*(?:[A-Za-z_][\w.]*\s*:=[^;=(]*)?')         # Name := 'value'
+_WORDS = re.compile(r'(?!\s*(?:return|break|continue|goto|asm)\b)[\w\s.,"]*', re.IGNORECASE)
+
+
+def pragma_code(text):
+    """What the analysis loses by skipping the pragma ``{text}``, or None.
+
+    matiec (OpenPLC) copies the text of a pragma into the C program that it
+    generates, and CODESYS compiles or leaves out the statements between
+    ``{IF ...}`` and ``{END_IF}``. The attributes of a declaration
+    (``{attribute 'hide'}``, ``{ S7_Optimized_Access := 'TRUE' }``) and the
+    regions of the editor do not change what the program does."""
+    if text.startswith('{'):
+        return 'C code'
+    # the texts become "", the comments blanks
+    text = _C_TEXT.sub(lambda m: ' ' if m.group(0)[0] == '/' else '""', text.replace('\\\n', ''))
+    if _CONDITIONAL_PRAGMAS.match(text):
+        return 'conditional compilation (all the branches are read)'
+    if re.match(r'\s*disable\s+code\s+generation\b', text, re.IGNORECASE):
+        return 'code that is not compiled (it is read)'
+    if _ATTRIBUTE_PRAGMAS.fullmatch(text):
+        return None
+    if _WORDS.fullmatch(text) or all(_SETTING.fullmatch(s) for s in text.split(';')):
+        return None
+    return 'C code'                 # matiec adds the last semicolon itself
+
+
+_CLOSED = re.compile(
+    r"\(\*.*?\*\)|/\*.*?\*/|//[^\n]*|\{\{.*?\}\}|\{(?!\{).*?\}"
+    r"|'(?:[^'$\n]|\$.)*'|\"(?:[^\"$\n]|\$.)*\"|(?P<open>\(\*|/\*|\{\{?|['\"])", re.DOTALL)
+_CLOSING = {'(*': ('comment', '*)'), '/*': ('comment', '*/'), '{': ('pragma', '}'),
+            '{{': ('pragma', '}}')}
+
+
+def blank(text):
+    """``text`` with its comments and pragmas replaced by spaces and its texts
+    by ``x``: every other character keeps its place."""
+    return _CLOSED.sub(lambda m: ('x' if m.group(0)[0] in '\'"' else ' ') * len(m.group(0)), text)
+
+
+def left_open(text):
+    """``(what, closing mark)`` of a comment or a pragma of ``text`` that is
+    not closed, ``('text', '')`` for a quote without its pair on the line,
+    None if everything is closed."""
+    for m in _CLOSED.finditer(text):
+        if m.group('open'):
+            return _CLOSING.get(m.group('open'), ('text', ''))
+    return None
+
+
 def _rename(tokens, special):
     """Siemens names may contain any character: those that are not
     identifiers get one of their own (``Motor 1`` -> ``Motor_1``)."""
-    used = {t.text.upper() for i, t in enumerate(tokens) if t.kind == 'ID' and i not in special}
+    quoted = set(special)
+    used = {t.text.upper() for i, t in enumerate(tokens) if t.kind == 'ID' and i not in quoted}
     names = {}
     for i in special:
         t = tokens[i]
@@ -134,8 +206,9 @@ def _rename(tokens, special):
 
 def tokenize(text, warnings=None):
     """Returns the list of tokens of ``text`` (comments and pragmas removed).
-    Malformed literals are reported in ``warnings``; a malformed number
-    becomes an unknown token, so that the parser skips its statement."""
+    Malformed literals, the pragmas with code and what is not closed (a
+    comment, a text) are reported in ``warnings``; a malformed number becomes
+    an unknown token, so that the parser skips its statement."""
     if warnings is None:
         warnings = []
     tokens = []
@@ -144,6 +217,15 @@ def tokenize(text, warnings=None):
     i = 0
     n = len(text)
     line = 1
+
+    def closing(mark, start, what):
+        """The position after ``mark``, or the end of the text."""
+        j = text.find(mark, start)
+        if j < 0:
+            warnings.append(Omitted('line %d: %s is not closed: the text after it is not read'
+                                    % (line, what)))
+            return n
+        return j + len(mark)
     while i < n:
         c = text[i]
         if c == '\n':
@@ -156,14 +238,12 @@ def tokenize(text, warnings=None):
         # comments: (* ... *), not nested (as matiec compiles them for
         # OpenPLC), /* ... */, // ...
         if text.startswith('(*', i):
-            j = text.find('*)', i + 2)
-            j = n if j < 0 else j + 2
+            j = closing('*)', i + 2, 'a comment')
             line += text.count('\n', i, j)
             i = j
             continue
         if text.startswith('/*', i):
-            j = text.find('*/', i + 2)
-            j = n if j < 0 else j + 2
+            j = closing('*/', i + 2, 'a comment')
             line += text.count('\n', i, j)
             i = j
             continue
@@ -171,9 +251,13 @@ def tokenize(text, warnings=None):
             j = text.find('\n', i)
             i = n if j < 0 else j
             continue
-        if c == '{':                       # pragma
-            j = text.find('}', i)
-            j = n if j < 0 else j + 1
+        if c == '{':                       # pragma: { ... } or {{ ... }}
+            known = len(warnings)
+            j = closing('}}' if text.startswith('{{', i) else '}', i, 'a pragma')
+            lost = pragma_code(text[i + 1:j - 1])
+            if lost and len(warnings) == known:
+                warnings.append(Omitted('line %d: pragma with %s: %s' % (
+                    line, lost, ' '.join(text[i:j].split())[:60])))
             line += text.count('\n', i, j)
             i = j
             continue
@@ -187,11 +271,14 @@ def tokenize(text, warnings=None):
                 continue
         if c in '\'"':
             j = i + 1
-            while j < n and text[j] != c:
-                if text[j] == '$':
-                    j += 1
-                j += 1
+            while j < n and text[j] not in (c, '\n'):
+                j += 2 if text[j] == '$' and text[j + 1:j + 2] != '\n' else 1
+            j = min(j, n)
             tokens.append(Token('STRING', text[i + 1:j], text[i:j + 1], line))
+            if text[j:j + 1] != c:
+                warnings.append(Omitted('line %d: a text is not closed on its line' % line))
+                i = j
+                continue
             i = j + 1
             continue
         if c == '%':
@@ -284,6 +371,16 @@ def tokenize(text, warnings=None):
                 if mi:   # BOOL#TRUE or enum Type#Value
                     tokens.append(Token('TYPED', (upper, mi.group(0)), text[i:mi.end()], line))
                     i = mi.end()
+                    continue
+            if siemens and upper in ('REGION', 'TITLE') and not text[text.rfind('\n', 0, i) + 1:i].strip():
+                before = tokens[-1].value if tokens and tokens[-1].kind in ('OP', 'KW') else ';'
+                if before not in _UNFINISHED and (before in (';', ':', ')', ']') or before[0].isalpha()) \
+                        and _FREE_TEXT.match(text, i):
+                    tokens.append(Token('ID', word, word, line))
+                    if upper == 'TITLE':
+                        tokens.append(Token('OP', '=', '=', line))
+                    j = text.find('\n', j)
+                    i = n if j < 0 else j
                     continue
             upper = ALIASES.get(upper, upper)
             if upper in KEYWORDS:

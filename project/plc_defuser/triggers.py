@@ -26,14 +26,15 @@ verification.
 """
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List
 
 from .st import ast as A
 from .st.exprutil import conj, disj, disj_all, simplify, literals, disjuncts, size, negate
 from .cfg import build_cfg, DECISION, EXECUTION, ENTRY, TERMINATION
 from .dataflow import analyse_program, INPUT, TIME, STATE, ERROR, ENO
-from .stdlib import STANDARD_FBS
+from .locations import AddressMap, direct_variable
+from .stdlib import STANDARD_FBS, ordered_inputs
 
 INPUT_CONSTRAINTS = 'Input Constraints'
 INPUT_PERMUTATIONS = 'Input Permutations'
@@ -118,8 +119,10 @@ _LD_ARITH = {'ADD': '+', 'SUB': '-', 'MUL': '*', 'DIV': '/', 'MOD': 'MOD'}
 
 
 def _call_inputs(call):
-    return [a.value for a in call.args
-            if not a.output and (a.name is None or a.name.upper() not in ('EN',))]
+    """The inputs of a standard function in the order of its parameters, or
+    none at all if one of them has no value."""
+    ins = ordered_inputs(call.name, call.args)
+    return [] if None in ins else ins
 
 
 def _operator_form(f, ins, arithmetic=False):
@@ -150,39 +153,46 @@ def _operator_form(f, ins, arithmetic=False):
 def ld_definitions(pou, arithmetic=False, state=()):
     """Boolean ``_TMP_*`` variables of LD rungs translated to ST
     (``_TMP_EQ30_OUT := EQ(EN := TRUE, IN1 := VALUE, IN2 := 50)``), assigned
-    once in the POU, mapped to the equivalent expression (``VALUE = 50``)
+    in one way only in the POU (the copies of an action give the same
+    definition), mapped to the equivalent expression (``VALUE = 50``)
     so that the classifier sees the comparison hidden behind the variable.
 
     With ``arithmetic`` the results of the arithmetic functions (``ADD`` ...)
     are inlined as well, and the ``ENO`` of the inlined calls, which are
     always enabled, is ``TRUE``.
 
-    Without ``arithmetic``, Boolean locals assigned once are mapped to their
-    definition as well, unless they are in ``state`` (values read before
-    they are written in the scan: they hold the result of the previous one)."""
+    Without ``arithmetic``, Boolean locals assigned in one way are mapped to their
+    definition as well. ``state``: names left out (values read before they are
+    written in the scan, which hold the result of the previous one, and
+    variables that a called block writes)."""
     if pou is None:
         return {}
-    count, defs = {}, {}
+    values, defs = {}, {}       # values: name -> the texts of what is assigned to it
+    read = set()                # read so far: one written later held its value of the previous scan
     local_bools = {v.name.upper() for v in pou.vars
                    if (v.type or '').upper() == 'BOOL' and not v.location
-                   and v.klass in (A.LOCAL, A.OUTPUT, A.TEMP)} - {x.upper() for x in state}
+                   and v.klass in (A.LOCAL, A.OUTPUT, A.TEMP)}
     for st in A.walk_stmts(pou.body):
-        if isinstance(st, A.CallStmt):
-            for a in st.args:
+        exprs = [st.value] if isinstance(st, A.Assign) else A.stmt_exprs(st)
+        calls = [st] if isinstance(st, A.CallStmt) else []
+        for e in exprs:
+            read.update(x.upper() for x in A.expr_vars(e))
+            calls += [c for c in A.walk_expr(e) if isinstance(c, A.Call)]
+        for c in calls:
+            for a in c.args:
                 if a.output and isinstance(a.value, A.Var):
-                    count[a.value.name.upper()] = count.get(a.value.name.upper(), 0) + 1
-            continue
+                    values.setdefault(a.value.name.upper(), set()).add('%s %s' % (a.name, c))
         if not isinstance(st, A.Assign) or not isinstance(st.target, A.Var):
             continue
         name = st.target.name.upper()
-        count[name] = count.get(name, 0) + 1
         v = st.value
+        values.setdefault(name, set()).add(str(v))
         if not arithmetic and name in local_bools and _is_boolean(v):
             # a Boolean local assigned once (``t := IN1 = 75``, or an LD coil
             # read by a contact): the condition it stands for
             defs[name] = v
             continue
-        if not name.startswith('_TMP_') or not isinstance(v, A.Call):
+        if not name.startswith('_TMP_') or name in read or not isinstance(v, A.Call):
             continue
         en = v.arg('EN')
         enabled = en is None or (isinstance(en, A.Const) and en.value is True)
@@ -198,8 +208,108 @@ def ld_definitions(pou, arithmetic=False, state=()):
                 for a in v.args:
                     if a.output and a.name and a.name.upper() == 'ENO' and isinstance(a.value, A.Var):
                         defs[a.value.name.upper()] = A.TRUE
-                        count[a.value.name.upper()] = count.get(a.value.name.upper(), 0) + 1
-    return {k: v for k, v in defs.items() if count.get(k) == 1}
+    left_out = {x.upper() for x in state}
+    return {k: v for k, v in defs.items() if len(values.get(k, ())) == 1 and k not in left_out}
+
+
+@dataclass(frozen=True)
+class Earlier(A.Var):
+    """A value that a variable had when ``since`` got it: ``x@old``."""
+    since: str = ''
+
+    def __str__(self):
+        return '%s@%s' % (self.name, self.since)
+
+
+def _each_var(e, change):
+    """``e`` with ``change(v)`` in the place of every variable ``v``."""
+    if isinstance(e, A.Var):
+        return change(e)
+    if isinstance(e, A.UnOp):
+        return A.UnOp(e.op, _each_var(e.operand, change))
+    if isinstance(e, A.BinOp):
+        return A.BinOp(e.op, _each_var(e.left, change), _each_var(e.right, change))
+    if isinstance(e, A.Index):
+        return A.Index(_each_var(e.base, change), tuple(_each_var(x, change) for x in e.indexes))
+    if isinstance(e, A.Call):
+        return A.Call(e.name, tuple(replace(a, value=_each_var(a.value, change)) for a in e.args))
+    return e
+
+
+def with_earlier_values(pou, program, defs):
+    """``defs`` for the places where they are read: after ``old := x; x := NOT
+    x;``, ``old`` is not ``x`` but the value that ``x`` had (``x@old``)."""
+    if not defs:
+        return defs
+    own = {v.name.upper(): v for v in pou.vars if v.klass not in (A.EXTERNAL, A.GLOBAL)}
+    writes, last, made = {}, {}, {}     # name -> where it is written, last read, defined
+    used_by = {}                        # name -> the names defined with it
+    end = -1                            # last statement of the loops around this one
+    for i, s in enumerate(A.walk_stmts(pou.body)):
+        if isinstance(s, (A.While, A.For, A.Repeat)):
+            end = max(end, i + sum(1 for _ in A.walk_stmts(s.body)))
+        exprs = A.stmt_exprs(s)
+        given = [s.target] if isinstance(s, A.Assign) else [A.Var(s.var)] if isinstance(s, A.For) else []
+        calls = [(s.name, s.args)] if isinstance(s, A.CallStmt) else []
+        calls += [(c.name, c.args) for e in exprs for c in A.walk_expr(e) if isinstance(c, A.Call)]
+        for name, args in calls:
+            called = A.callee(program, pou, name)
+            given += [A.Var(A.plain_name(name))] + [a.value for a in args if a.output]
+            if called is not None:      # it can change any global variable
+                writes.setdefault('', []).append(i)
+                given += [value for _, value in A.in_out_arguments(called, args)]
+        for e in given:
+            while isinstance(e, A.Index):
+                e = e.base
+            if isinstance(e, A.Var):
+                writes.setdefault(A.plain_name(e.name).upper(), []).append(i)
+        target = given[0].name.upper() if isinstance(s, A.Assign) and isinstance(s.target, A.Var) else None
+        if target in defs:
+            made.setdefault(target, i)
+        for name in {x.upper() for e in exprs for x in A.expr_vars(e)}.intersection(defs):
+            last[name] = max(i, end)
+            if target in defs:
+                used_by.setdefault(name, []).append(target)
+    uses = {}
+    for name, users in used_by.items():
+        for x in users:
+            uses.setdefault(x, []).append(name)
+    todo = list(uses)
+    while todo:                         # a name is read also where those defined with it are
+        x = todo.pop()
+        for name in uses.get(x, ()):
+            if last.get(x, 0) > last[name]:
+                last[name] = last[x]
+                todo.append(name)
+    shared = {v.name.upper(): v for v in program.shared_vars()}
+    names = AddressMap()                # the names that the code writes at an address
+    for name in writes:
+        decl = direct_variable(name) if name.startswith('%') else own.get(name, shared.get(name))
+        if decl is not None and decl.location:
+            names.add(decl, name)
+    out = dict(defs)
+    for name, start in made.items():
+        changed = set()
+        for x in {x.upper() for x in A.expr_vars(defs[name])}:
+            if x in defs and x != name:
+                continue                # it has one definition, which has its own turn
+            others = [A.plain_name(x)]          # any element of an array
+            root = x if x.startswith('%') else others[0].split('.')[0]
+            decl = direct_variable(x) if x.startswith('%') else own.get(root, shared.get(root))
+            if decl is not None and decl.constant:
+                continue
+            while '.' in others[-1] and not x.startswith('%'):
+                others.append(others[-1].rpartition('.')[0])
+            if decl is not None and decl.location:
+                others += [other for other, _ in names.find(decl)]
+            if root not in own or decl.location:
+                others.append('')
+            if any(start <= i <= last.get(name, 0) for other in set(others) for i in writes.get(other, ())):
+                changed.add(x)
+        if changed:
+            out[name] = _each_var(defs[name], lambda v: Earlier(v.name, name.lower())
+                                  if v.name.upper() in changed else v)
+    return out
 
 
 def substitute(expr, defs, depth=0):
@@ -208,6 +318,8 @@ def substitute(expr, defs, depth=0):
     (``EQ(IN1, 75)`` is ``IN1 = 75``) and comparisons of a Boolean with a
     constant reduced (``(IN1 = 75) = TRUE`` is ``IN1 = 75``)."""
     if expr is None or depth > 20:
+        return expr
+    if isinstance(expr, Earlier):
         return expr
     if isinstance(expr, A.Var):
         d = defs.get(expr.name.upper()) if defs else None
@@ -239,13 +351,16 @@ def _edge_condition(e, defs):
     return substitute(e.condition, defs) if e.condition is not None else None
 
 
-def path_conditions(cfg, defs=None):
+def path_conditions(cfg, defs=None, apart=False):
     """Boolean path condition of every block of a POU CFG.
 
     PC(entry) = TRUE and PC(b) = OR over the incoming forward edges
     (p -> b, c) of PC(p) AND c. Visiting the blocks in topological order is
     equivalent to the backward traversal with memoisation of Section 5.3
-    (every predecessor is resolved before its successors)."""
+    (every predecessor is resolved before its successors).
+
+    With ``apart`` the variables of a decision are not those of the others
+    (``x@#B2``): ``IF x THEN x := FALSE; IF NOT x THEN`` is possible."""
     pcs = {}
     if defs is None:
         defs = ld_definitions(getattr(cfg, 'pou', None))
@@ -270,12 +385,20 @@ def path_conditions(cfg, defs=None):
         for e in incoming:
             src = pcs.get(e.src, A.FALSE)
             c = _edge_condition(e, defs)
+            if apart and c is not None:
+                c = _each_var(c, lambda v: Earlier(v.name, '%s#%s' % (getattr(v, 'since', ''), e.src)))
             term = conj(src, c) if c is not None else src
             pc = term if pc is None else disj(pc, term)
         if size(pc) <= PC_SIZE_LIMIT:
             pc = simplify(pc)
         pcs[bid] = pc
     return pcs
+
+
+def _without_block(v):
+    """The variable that ``path_conditions`` set ``apart`` as ``v``."""
+    since = getattr(v, 'since', '').partition('#')[0]
+    return Earlier(v.name, since) if since else A.Var(v.name)
 
 
 def unsimplified_path_conditions(cfg, defs=None):
@@ -393,7 +516,9 @@ class Classifier:
         return out
 
     def _input_vars(self, e):
-        return {v.upper() for v in A.expr_vars(e) if INPUT in self.info.var_tags(v)}
+        """``{'X@OLD': 'X'}`` for the inputs that ``e`` names."""
+        return {str(v).upper(): v.name.upper() for v in A.walk_expr(e)
+                if isinstance(v, A.Var) and INPUT in self.info.var_tags(v.name)}
 
     def permutation(self, pc):
         """Input Permutations: in one conjunctive path, either a chain of
@@ -410,15 +535,16 @@ class Classifier:
                 if isinstance(a, A.BinOp) and a.op in _CMP:
                     li, ri = self._input_vars(a.left), self._input_vars(a.right)
                     if li and ri:
-                        edges.append((a, li | ri))
+                        edges.append((a, {**li, **ri}))
             if len(edges) >= 2:
                 groups = []
                 for a, vs in edges:
-                    merged = [g for g in groups if g[1] & vs]
-                    atoms_, vars_ = [a], set(vs)
+                    # an earlier value of a variable also links two comparisons
+                    merged = [g for g in groups if set(g[1].values()) & set(vs.values())]
+                    atoms_, vars_ = [a], dict(vs)
                     for g in merged:
                         atoms_ += g[0]
-                        vars_ |= g[1]
+                        vars_.update(g[1])
                         groups.remove(g)
                     groups.append((atoms_, vars_))
                 for atoms_, vars_ in groups:
@@ -433,7 +559,7 @@ class Classifier:
                     v = a.left
                 if isinstance(v, A.Var) and INPUT in self.info.var_tags(v.name) \
                         and self.info.var_type(v.name) in (None, 'BOOL') and not self._is_eno(v):
-                    bools.setdefault(v.name.upper(), a)
+                    bools.setdefault(str(v).upper(), a)
             if len(bools) >= MIN_BOOL_PERMUTATION:
                 return list(bools.values()), 'specific combination of boolean inputs %s' % \
                     ', '.join(sorted(bools))
@@ -453,7 +579,7 @@ def _is_std_only(block, info, program):
         if isinstance(s, A.Empty):
             continue
         if isinstance(s, A.CallStmt):
-            t = info.instance_type(s.name.split('.')[0]) if info.is_instance(s.name) \
+            t = info.instance_type(s.name) if info.is_instance(s.name) \
                 else s.name.upper()
             if t not in STANDARD_FBS or program.pou(t) is not None:
                 return False
@@ -483,11 +609,10 @@ def _user_calls(block, program, info):
             exprs = [block.node.start, block.node.end, block.node.step]
         names += [c.name for e in exprs if e is not None
                   for c in A.walk_expr(e) if isinstance(c, A.Call)]
-    if names:
-        for name in names:
-            t = info.instance_type(name.split('.')[0]) if info.is_instance(name) else name
-            if t and program.pou(t) is not None and t.upper() not in out:
-                out.append(t.upper())
+    for name in names:
+        called = A.callee(program, info.pou, name)
+        if called is not None and called.name.upper() not in out:
+            out.append(called.name.upper())
     return out
 
 
@@ -624,15 +749,25 @@ def _hits(pc, classifier):
     return hits
 
 
+def _definitions(cfg, info, program):
+    pou = getattr(cfg, 'pou', None)
+    defs = ld_definitions(pou, state=info.state_vars - info.set_in_loops | info.in_out_vars)
+    defs = with_earlier_values(pou, program, defs)
+    for k in info.set_in_loops & defs.keys():       # or its value of the previous scan
+        defs[k] = A.BinOp('OR', defs[k], Earlier(getattr(info.decl(k), 'name', k.lower()), 'previous'))
+    return defs
+
+
 def detect_pou(cfg, info, program, pcs, classifier, defs=None):
     order = cfg.topological_order()
     position = {b: i for i, b in enumerate(order)}
     if defs is None:
-        defs = ld_definitions(getattr(cfg, 'pou', None), state=info.state_vars)
+        defs = _definitions(cfg, info, program)
     edge_lits = _edge_literals(cfg, defs)
     pdom = _post_dominators(cfg, order)
     found = {}
     std_only = []
+    apart = None
     for bid in order:
         block = cfg.blocks[bid]
         if block.kind in (ENTRY, TERMINATION):
@@ -643,6 +778,10 @@ def detect_pou(cfg, info, program, pcs, classifier, defs=None):
         if block.kind == EXECUTION and all(isinstance(s, A.Empty) for s in block.statements):
             continue
         pc = pcs[bid]
+        if pc == A.FALSE:
+            # it can look impossible because a variable changes on the path
+            apart = path_conditions(cfg, defs, apart=True) if apart is None else apart
+            pc = _each_var(apart[bid], _without_block)
         keyed = []
         for atom, positive, cat, why in _hits(pc, classifier):
             src = _introducing_edge(cfg, bid, atom, positive, edge_lits, position, pdom)
@@ -695,7 +834,7 @@ def detect(program, pcfg=None, categories=None):
     pcs_all = {}
     triggers = []
     for cfg in pcfg:
-        defs = ld_definitions(cfg.pou, state=info[cfg.name].state_vars)
+        defs = _definitions(cfg, info[cfg.name], program)
         pcs = path_conditions(cfg, defs)
         pcs_all[cfg.name] = pcs
         classifier = Classifier(info[cfg.name], categories)

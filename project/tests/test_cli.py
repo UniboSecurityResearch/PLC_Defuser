@@ -25,6 +25,23 @@ def test_exit_status(backend, capsys):
     capsys.readouterr()
 
 
+def test_memory_model(tmp_path, backend, capsys):
+    path = tmp_path / 'p.st'
+    path.write_text("""
+PROGRAM main
+VAR n AT %MW0 : INT; i : INT; END_VAR
+IF n = 75 THEN WHILE i < 4 DO i := i * 1; END_WHILE; END_IF;
+n := 3;
+END_PROGRAM
+""")
+    for more, status in (([], 2), (['--memory-model', 'environment'], 2),
+                         (['--memory-model', 'program'], 0)):
+        for mode in 'guided', 'standalone':
+            args = ['analyze', str(path), '--backend', backend, '--mode', mode] + more
+            assert main(args) == status, args
+    capsys.readouterr()
+
+
 def test_errors_exit_with_status_1(tmp_path, capsys):
     assert main(['analyze', str(tmp_path / 'missing.st'), '--backend', 'z3']) == 1
     bad = tmp_path / 'plc.xml'

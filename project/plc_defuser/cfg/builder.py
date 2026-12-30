@@ -126,10 +126,10 @@ class CFGBuilder:
 
     def _record(self, names, block):
         for name in names:
-            root = name.split('.')[0].upper()
-            callee = self.instances.get(root)
+            pou = A.callee(self.program, self.cfg.pou, name)
+            callee = pou.name if pou is not None else self.instances.get(name.split('.')[0].upper())
             instance = name
-            if callee is None:
+            if callee is None or pou is not None and pou.kind == 'FUNCTION':
                 callee = name            # function call
                 instance = None
             if self.program.pou(callee) is not None or callee.upper() in STANDARD_FBS:

@@ -40,6 +40,7 @@ from . import intrepyd_backend
 from .engine import REACHABLE, UNREACHABLE, UNKNOWN, CheckResult, UnsupportedByBackend
 from .requirements import RequirementEncoder, load_spec
 from .symexec import Executor, simulate
+from ..locations import given_twice, reached
 
 LLB, BENIGN, INCONCLUSIVE = 'LLB', 'BENIGN', 'UNKNOWN'
 NO_TRIGGER_NOTE = 'no suspicious trigger: formal verification skipped'
@@ -120,7 +121,7 @@ class Verifier:
                  max_unroll=160, timeout_ms=None, free_state_first=True, scope='pou',
                  faults='environment', intrepyd_timeout=20.0,
                  intrepyd_engine='portfolio', standalone_scope='program', z3_fallback=False,
-                 targets='auto'):
+                 targets='auto', memory='environment'):
         self.program = program
         self.pcfg = pcfg
         if backend not in ('intrepyd', 'z3'):
@@ -145,6 +146,7 @@ class Verifier:
         self.standalone_scope = standalone_scope
         self._mode_scope = scope
         self.faults = faults
+        self.memory = memory
         self.intrepyd_timeout = intrepyd_timeout
         if intrepyd_engine not in ('portfolio',) + intrepyd_backend.ENGINES:
             raise ValueError('intrepyd_engine must be portfolio, br or bmc')
@@ -158,6 +160,7 @@ class Verifier:
         # baseline, which submits the whole specification to the model checker
         self.targets = targets
         self.warnings = []
+        self.omitted = []               # what the models do not show
         self.models = []
         self._bounds = {}
 
@@ -210,7 +213,8 @@ class Verifier:
 
     # --------------------------------------------------------------- model
     def _build(self, unroll, roots=None, requirements=False):
-        ex = Executor(self.program, unroll=unroll, roots=roots, faults=self.faults)
+        ex = Executor(self.program, unroll=unroll, roots=roots, faults=self.faults,
+                      memory=self.memory)
         enc = RequirementEncoder(ex, self.requirements if requirements else [])
         if enc.skipped:
             self._warn('requirements of programs that the configuration does not execute are '
@@ -222,6 +226,8 @@ class Verifier:
         ts.model_roots = roots          # the replay must model the same POUs
         for w in ts.warnings:
             self._warn(w)
+            if isinstance(w, A.Omitted) and w not in self.omitted:
+                self.omitted.append(w)
         self.models.append(ts)
         return ex, ts
 
@@ -439,9 +445,11 @@ class Verifier:
     # -------------------------------------------------------------- guided
     def _scopes(self, pous):
         """Roots of the models: each suspicious POU on its own (``pou``
-        scope: the POU inputs are unconstrained) or the
-        programs of the configuration (``program`` scope)."""
-        if self.scope == 'pou':
+        scope: the POU inputs are unconstrained) or the programs of the
+        configuration (``program`` scope), if there is one."""
+        if self.scope == 'pou' or not self.program.root_programs():
+            if self.scope == 'program':
+                self._warn('no PROGRAM to execute: each suspicious POU is verified on its own')
             return [([self.program.pou(p)], p) for p in pous]
         return [(None, 'configuration')]
 
@@ -449,6 +457,8 @@ class Verifier:
         t0 = time.perf_counter()
         self.models = []
         self._mode_scope = self.scope
+        if self.scope == 'pou' or not self.program.root_programs():
+            self._on_their_own('--mode standalone')
         if not detection.triggers:
             return VerificationResult(self.program.source_name, 'guided', self._benign(), [],
                                       self.backend, time.perf_counter() - t0,
@@ -462,7 +472,7 @@ class Verifier:
         scopes = self._scopes(list(by_pou))
         stop = skipped = False
         for si, (roots, label) in enumerate(scopes):
-            idxs = by_pou[label] if self.scope == 'pou' else list(range(len(detection.triggers)))
+            idxs = by_pou[label] if roots is not None else list(range(len(detection.triggers)))
 
             def rebuild(unroll, roots=roots):
                 return self._build(unroll, roots)[1]
@@ -529,6 +539,7 @@ class Verifier:
         if self.standalone_scope == 'pou' or not roots:
             if self.standalone_scope == 'program':
                 self._warn('no PROGRAM to execute: each POU containing a loop is verified on its own')
+            self._on_their_own('--standalone-scope program')
             scopes = [([p], p.name) for p in with_loops]
         else:
             scopes = [(None, 'configuration')]
@@ -603,10 +614,23 @@ class Verifier:
                 return out
             ts = rebuild(ts.unroll * 2)
 
+    def _on_their_own(self, option):
+        """What the models of single POUs do not show: see ``given_twice``.
+        ``option`` verifies the whole program, if there is one."""
+        found = given_twice(self.program)
+        advice = ' (use %s)' % option if self.program.root_programs() else ''
+        loops = {p.name.upper() for p in self.program.pous
+                 if any(isinstance(s, (A.While, A.For, A.Repeat)) for s in A.walk_stmts(p.body))}
+        for name, (caller, call) in found.items():
+            pou = self.program.pou(name)
+            if reached(self.program, [pou]) & loops:
+                self.omitted.append('%s calls %s with one variable under two names: %s on its own does '
+                                    'not show what follows%s' % (caller.name, call, pou.name, advice))
+
     def _benign(self):
         """BENIGN, unless part of the program is missing from the analysis:
         a bomb there would go unnoticed."""
-        if not self.program.omitted:
+        if not self.program.omitted and not self.omitted:
             return BENIGN
         self.warnings.insert(0, 'part of the program is not in the analysis (%s): no bomb was '
                              'found in the rest, which does not make the program benign'
@@ -614,7 +638,7 @@ class Verifier:
         return INCONCLUSIVE
 
     def _omissions(self):
-        items = self.program.omitted
+        items = self.program.omitted + self.omitted
         return items[0] + (' and %d more' % (len(items) - 1) if len(items) > 1 else '')
 
     def _result(self, mode, results, t0):

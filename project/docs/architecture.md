@@ -12,6 +12,7 @@
 | ④ Formal Verification | `formal/intrepyd_backend.py` (Intrepid BR / BMC), `formal/z3backend.py` (optional: BMC + k-induction), `formal/verifier.py` |
 | Simulation of counterexamples | `formal/symexec.py:simulate` |
 | Requirements (Sec. 5.5, App. C) | `formal/extraction.py` (rung invariants of the legitimate ladder code), `formal/requirements.py`; `specs/swat.json` holds the twelve of Section 5.5 and Appendix C |
+| Standard functions and function blocks, variables with an address | `stdlib.py`, `locations.py` |
 | Pipeline, CLI, dataset evaluation | `pipeline.py`, `cli.py`, `evaluate.py`, `report.py` |
 
 `legitimate/`, `malicious/` and `utils/` hold a hand-written Intrepid model
@@ -27,28 +28,47 @@ ST, the way OpenPLC Editor's code generator (`PLCGenerator.py`) does:
 * functions are evaluated into `_TMP_<type><id>_OUT` temporaries, typed like
   OpenPLC types them (from the inputs, the outputs of earlier temporaries or
   FB instances, or the variable the result is written to);
-* an output variable fed by a block whose `EN` is wired is written only when
-  its `ENO` is TRUE;
+* an output variable fed by a block whose `EN` pin has a wire or an
+  expression is written only when its `ENO` is TRUE;
 * negated contacts, coils, block pins and variables become `NOT`;
   transition-sensing contacts, coils, block pins and variables
   (`edge="rising|falling"`) use hidden `R_TRIG`/`F_TRIG` instances;
   set/reset coils and output variables become `IF c THEN x := TRUE/FALSE;
   END_IF;` (`inOutVariable` uses its `negatedIn/Out`, `edgeIn/Out`,
-  `storageIn` attributes);
+  `storageIn` attributes). A set or reset on a contact or on a pin that is
+  only read has no meaning in the standard: it is ignored, with a warning;
+* a variable written on an output pin itself, without a wire, is assigned
+  right after the call, with the negation, edge, set or reset of the pin; an
+  expression on an input pin is its argument;
 * connectors and continuations, FB instances with `EN`/`ENO` and the
   `executionOrderId` of FBD bodies are supported; a function call with an
-  unconnected input (or with `EN`/`ENO`) names its arguments, so the
-  others keep their place;
+  unconnected input, with pins in another order or with `EN`/`ENO` names its
+  arguments, so that each keeps its place;
 * the pins of a function can have any name: the result is `OUT` in OpenPLC,
   `Out1`, the name of the function or nothing in other editors, and unnamed
   inputs are taken in their order;
 * a contact with nothing connected on its left gets no power flow (FALSE),
   with a warning, and so does a ring of contacts; `jump`, `label` and
-  `return` elements are not translated, with a warning.
+  `return` elements are not translated, with a warning, and neither is any
+  element that is not in this list (`vendorElement`, action blocks), has no
+  `localId`, or has that of another element of the network.
 
 Every POU keeps the language of its original body, so the Trigger Detector
 and the requirement extraction know which ones were Ladder. ST bodies are
-taken verbatim.
+taken verbatim. The rest of a project is written in ST too:
+
+* the actions of a POU follow its body (`ACTION name: ... END_ACTION`), and
+  the parser puts their code where they are called (see
+  [ST parser](#st-parser)); actions can be in ST, LD or FBD;
+* the data types become a `TYPE` section, and the initial values of
+  structures, function block instances and arrays are written as in ST. A
+  STRING value gets the quotes that it does not have, as in OpenPLC Editor;
+* a comment or a pragma that is not closed ends with its body, with a warning;
+* IL bodies are not translated, with a warning, and of several bodies of a POU
+  only the first is. The code that an editor keeps in an `addData` element
+  (methods, properties, ST in an `EXECUTE` box, the CFC that CODESYS puts next
+  to an empty ST body, its lists of global variables) is not read, with a
+  warning, and neither is what a block has from the one that it extends.
 
 Rung order (`--ld-order`):
 
@@ -89,7 +109,12 @@ matiec (OpenPLC's compiler): no pulse on the first scan.
 An SFC body of a PLCopen project becomes the textual form of the chart
 (`STEP`, `TRANSITION`, `ACTION`), as in OpenPLC Editor. Selection and
 simultaneous sequences and jumps are resolved into the steps before and after
-each transition; conditions and actions can be in ST, in LD or in FBD.
+each transition; actions, and the conditions with a name, can be in ST, in LD
+or in FBD. A condition written in the transition itself (`<inline>`) is read in
+ST only. What a condition loses can make it hold or not at every scan, with a
+warning. The action that CODESYS runs in a step without an action block is
+linked in an `addData`: it is not read, and is reported as an action that is not
+called.
 `st/sfc.py` then replaces a chart, from a project or from an `.st` file, with
 the ST statements that execute one scan of it, so the CFG, the Trigger
 Detector and the formal model treat it like any other program. The step
@@ -111,22 +136,51 @@ them, enough to notice nine deliberate faults in the translation, are in
 
 ## ST parser
 
-`st/lexer.py` and `st/parser.py` parse IEC 61131-3 Structured Text as
-matiec, OpenPLC's compiler, accepts it: programs, function blocks and
-functions, their declaration sections, located variables (`AT %IX0.0`),
-arrays, subranges (as their base type), `TYPE` sections (skipped),
-`IF/CASE/FOR/WHILE/REPEAT`, `EXIT`, `CONTINUE`, `RETURN`, function and
-function block calls with positional, named (`:=`), output (`=>`) and
-negated output (`NOT Q => x`) arguments, `EN`/`ENO`, typed, based and time
-literals (`T#1h2m3s4ms`, signed), and the Codesys `__TRY/__CATCH/__ENDTRY`
-exception handling (Fig. 10). Operator precedence follows IEC 61131-3 (`NOT`
-binds tighter than comparisons, `AND` tighter than `XOR` tighter than `OR`).
-Syntax errors and malformed literals (`2#102`, `T#5.5`) are reported as
-warnings and the parser resumes at the next statement, so a broken POU does
-not hide the others. The warnings about code that is left out
-(`Program.omitted`) keep the program from being called benign. OpenPLC's
-`(*DBG: … *)` lines are dropped before tokenising. Expressions are printed
-back with the parentheses that keep their structure (`a - (b + c)`).
+`st/lexer.py` and `st/parser.py` parse IEC 61131-3 Structured Text as matiec,
+OpenPLC's compiler, accepts it: programs, function blocks and functions, their
+declaration sections, located variables (`x AT %IX0.0 : BOOL`, also written
+`x : BOOL AT %IX0.0`), arrays, subranges (as
+their base type), `TYPE` sections (skipped: a variable of one of those types, of
+a structure or an enumeration written in its declaration, or a pointer can hold
+any value, with a warning), `IF/CASE/FOR/WHILE/REPEAT`, `EXIT`, `CONTINUE`,
+`RETURN`, function and function block calls with positional, named (`:=`),
+output (`=>`) and negated output (`NOT Q => x`) arguments, `EN`/`ENO`, typed,
+based and time literals (`T#1h2m3s4ms`, signed), and the Codesys
+`__TRY/__CATCH/__ENDTRY` exception handling (Fig. 10). Operator precedence
+follows IEC 61131-3 (`NOT` binds tighter than comparisons, `AND` tighter than
+`XOR` tighter than `OR`). Syntax errors and malformed literals (`2#102`,
+`T#5.5`) are reported as warnings and the parser resumes at the next statement,
+so a broken POU does not hide the others. The warnings about code that is left
+out (`Program.omitted`) keep the program from being called benign: a comment
+that is not closed, a text (`'abc`) that is not closed on its line, a missing
+`END_VAR` or `END_TYPE`, a declaration that cannot be read, two POUs with the
+same name and different code, two global variables with the same name in
+different programs, the address of a `VAR_TEMP` or of a variable of a function,
+another view of a variable (`b AT w`), the connections of a
+program in the configuration (`PROGRAM p1 WITH t : main(x := g)`) and the calls
+of a block in an array are among them. The lines that start with `(*DBG:` and
+end with `*)` are dropped before tokenising, as the OpenPLC runtime does: they
+hold C code of its debugger. Expressions are printed back with the parentheses
+that keep their structure (`a - (b + c)`).
+
+The code of an `ACTION` that follows the body of a POU replaces the calls
+`name();` (or `THIS^.name();`, or with the name of the POU) in that body and in
+the other actions. An action is code left out if it has a `RETURN`, if it calls
+itself, if it has the name of a previous one, if its POU never uses it, if the
+copies after the first add more than 5000 statements to a POU, or in a chain of
+more than 200 calls. Every other call of an action is reported too: from another
+POU (`instance.name()`), with arguments, in an expression (the condition of a
+transition is one), and in a box of a LD or FBD network. The actions of the steps of a chart are not
+copied: `RETURN` in one of them ends the scan of its POU, as with matiec.
+
+Pragmas (`{ ... }`) are skipped. Those that change what the program does are
+code left out as well: the C code that matiec copies into its output
+(`{ y = 5; }`, `{ while(1) }`, `{{ ... }}`), conditional compilation
+(`{IF defined (X)}`: every branch is read) and `{disable code generation}`.
+Attributes (`{attribute 'hide'}`, `{ S7_Optimized_Access := 'TRUE' }`), regions
+(`{region 'Motor'}`), messages (`{warning 'to do'}`), the settings of the
+static analysis (`{analysis -33}`) and pragmas made only of words and texts are
+skipped silently.
 
 ### Siemens SCL
 
@@ -198,29 +252,60 @@ on average. `tests/test_neo4j.py` repeats the check on a small program when
 
 `dataflow.py` tags every variable with where its value can come from:
 
-* `INPUT`: VAR_INPUT/VAR_IN_OUT, `%I`, Modbus-writable `%M`, and the
-  Modbus-writable `%Q` locations that no POU writes;
+* `INPUT`: VAR_INPUT/VAR_IN_OUT, `%I`, Modbus-writable `%M`, the
+  Modbus-writable `%Q` locations that no POU writes or that are written under
+  another name, and the globals that the file does not declare;
 * `TIME`: timers, RTC;
-* `STATE`: values persisting across scans and updated by the POU;
+* `STATE`: values persisting across scans and updated by the POU, directly,
+  through a call, or under another name of their address;
 * `ERROR`: exception codes;
 * `ENO`: the enable outputs that OpenPLC propagates between LD/FBD elements.
 
 The tags are propagated through assignments and calls to a fixed point,
 within each POU and between POUs: the outputs of a user function block
-instance carry the tags its body gives them, and a global variable carries
-the tags of every POU that writes it.
+instance (also inside another one) and the result of a user function carry the
+tags their body gives them, a global variable carries the tags of every POU that
+writes it, and the variables that share an address have the same tags. `INPUT`
+does not leave a block that only got the value from its caller.
+
+The detector does not see every trigger, and the guided verification does not
+look where it sees none:
+
+* a BOOL that another POU computes (`q := x = 75` in a block, a function or
+  through a global variable) does not show its comparison where it is tested
+  (`IF b1.q THEN`): only a timer, a counter or a kept value behind it is seen;
+* a BOOL that more than one assignment sets does not show its comparisons either
+  (`b := FALSE; IF go THEN b := x = 75; END_IF; IF b THEN`);
+* a number that is set to a constant under a condition
+  (`IF v > 100 THEN mode := 77; END_IF;`) does not get the tags of the condition;
+* the counters kept in the elements of an array or in the members of a structure
+  do not get `STATE`, and neither do those that need two POUs (`a := b + 1` in
+  one, `b := a` in the other);
+* the `VAR` counter of a `WHILE` without branches does not get `STATE` if nothing
+  else names it, although it keeps its value from one scan to the next;
+* a name that the file does not declare, an unknown function and the variables of
+  a type that is not modelled have no tag;
+* a comparison with a variable that only has its initial value is not a trigger.
+
+`--mode standalone` checks every loop and does not depend on the detector.
 
 `triggers.py` computes the boolean path condition of every block: the
 conjunction of the edge conditions along a path from the entry, combined by
-disjunction where paths merge, with back edges not followed. For b5 of
-Fig. 8 this gives `IN1 = 75 ∧ (IN1 <= IN2 ∨ IN1 > IN2)`. When every path
-leaving a block rejoins at a later one, which it dominates, the two have the
-same path condition. Comparisons hidden behind variables are made visible:
-the `_TMP_` results of LD compare blocks, Boolean locals assigned once (a
-coil read by a contact), the standard functions written as operators
-(`EQ(IN1, 75)` is `IN1 = 75`), and comparisons of a condition with TRUE or
-FALSE. Each condition is classified, in an equivalent simplified form, by
-the six categories of Section 5.3 (the triggers of Section 2.2):
+disjunction where paths merge, with back edges not followed. For b5 of Fig. 8
+this gives `IN1 = 75 ∧ (IN1 <= IN2 ∨ IN1 > IN2)`. When every path leaving a
+block rejoins at a later one, which it dominates, the two have the same path
+condition. Comparisons hidden behind variables are made visible: the `_TMP_`
+results of LD compare blocks, Boolean locals assigned once (a coil read by a
+contact), the standard functions written as operators (`EQ(IN1, 75)` is `IN1 =
+75`), and comparisons of a condition with TRUE or FALSE. If a variable changes
+between the definition of a Boolean and its use (`old := x; x := NOT x; IF x
+AND NOT old`), the Boolean stands for the value that the variable had, written
+`x@old`: the condition becomes `x AND NOT x@old`. A condition can still look
+impossible because a variable changes on the path (`IF x THEN x := FALSE; IF NOT
+x THEN`): the detector then looks at every part of it. A Boolean that only the
+body of a loop sets can also have its value of the previous scan, `x@previous`.
+Each condition is classified, in an equivalent simplified form, by the six
+categories of Section 5.3 (the triggers of Section 2.2):
 
 * **Input Constraints**: equality checks on input variables;
 * **Input Permutations**: chains of comparisons among inputs, or a specific

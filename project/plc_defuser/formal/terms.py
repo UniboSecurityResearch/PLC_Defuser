@@ -377,6 +377,13 @@ class TermManager:
             return self.ite(a.args[0], self.cast(a.args[1], sort), self.cast(a.args[2], sort))
         return self._mk('cast', (a,), sort)
 
+    def rint(self, a):
+        """The float ``a`` rounded to an integral value of the same type, a
+        half to the even one."""
+        if a.is_const:
+            return self.const(round_half_even(a.val), a.sort)
+        return self._mk('rint', (a,), a.sort)
+
     def min_(self, a, b):
         a, b = self.unify(a, b, arith=True)
         return self.ite(self.le(a, b), a, b)
@@ -442,6 +449,10 @@ def cast_value(v, src, dst):
     if src.is_bool:
         v = 1 if v else 0
     return coerce_value(v, dst)
+
+
+def round_half_even(v):
+    return v if math.isnan(v) or math.isinf(v) else math.copysign(float(round(v)), v)
 
 
 def eval_arith(op, a, b, sort):
@@ -537,6 +548,8 @@ def _eval_node(t, vals, env):
         return eval_arith(op, vals[0], vals[1], t.sort)
     if op == 'neg':
         return coerce_value(-vals[0], t.sort)
+    if op == 'rint':
+        return round_half_even(vals[0])
     if op == 'cast':
         return cast_value(vals[0], t.args[0].sort, t.sort)
     raise ValueError('cannot evaluate %s' % op)
@@ -576,8 +589,8 @@ def to_str(t, limit=400):
         elif x.op == 'neg':
             out.append('-')
             rec(x.args[0])
-        elif x.op == 'cast':
-            out.append('%r(' % x.sort)
+        elif x.op in ('cast', 'rint'):
+            out.append('round(' if x.op == 'rint' else '%r(' % x.sort)
             rec(x.args[0])
             out.append(')')
     rec(t)

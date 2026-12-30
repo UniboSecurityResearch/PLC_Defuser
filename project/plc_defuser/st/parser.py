@@ -5,15 +5,19 @@ The parser builds the AST defined in :mod:`plc_defuser.st.ast`. It accepts
 complete OpenPLC programs (``PROGRAM``, ``FUNCTION_BLOCK``, ``FUNCTION``,
 ``CONFIGURATION``) and the blocks of Siemens SCL (an ``ORGANIZATION_BLOCK``
 is read as a ``PROGRAM``), replaces sequential function charts with the
-statements they execute (:mod:`plc_defuser.st.sfc`), and recovers from local
+statements they execute (:mod:`plc_defuser.st.sfc`) and the calls of the
+actions of a POU with their code, and recovers from local
 syntax errors: the offending statement is skipped and a warning is recorded
 in ``Program.warnings``.
 """
 
+import copy
+import re
+
 from . import ast as A
 from . import sfc
 from .lexer import tokenize, Token, is_siemens
-from ..stdlib import SIEMENS_FBS, STD_FB_MEMBERS
+from ..stdlib import SIEMENS_FBS, STANDARD_FUNCTIONS, STD_FB_MEMBERS
 
 
 class ParseError(Exception):
@@ -37,6 +41,8 @@ STRAY_ENDS = {'END_IF', 'END_CASE', 'END_WHILE', 'END_FOR', 'END_REPEAT',
               '__CATCH', '__FINALLY', 'UNTIL'}
 # Siemens SCL: lines between the name of a block and its variables
 BLOCK_ATTRIBUTES = {'TITLE', 'VERSION', 'AUTHOR', 'FAMILY', 'NAME', 'KNOW_HOW_PROTECT'}
+MAX_ACTION_STATEMENTS = 5000        # copied from the actions of a POU, which can call each other
+MAX_ACTION_DEPTH = 200              # actions that call each other in a chain
 SIEMENS_CALLS = {'TON', 'TOF', 'TP', 'TONR', 'CTU', 'CTD', 'CTUD'}      # #timer.TON(...)
 
 
@@ -47,6 +53,7 @@ class Parser:
         self.tokens = tokenize(text, self.warnings)
         self.siemens = is_siemens(text)
         self.fb_calls = {}          # Siemens: instance(upper) -> (name, type, line)
+        self.actions = {}           # POU (upper) -> the names of its actions (upper)
         self.steps = {}             # SFC steps of the POU being read: upper -> name
         self.timed_steps = set()    # those whose elapsed time is read
         self.stop_words = {'END_ORGANIZATION_BLOCK'}
@@ -141,8 +148,12 @@ class Parser:
                 elif self.at_word('DATA_BLOCK') and self.peek().kind == 'ID':
                     self.warn('data block %s is not modelled: its variables can hold any value'
                               % self.peek().text, t)
-                    while self.tok.kind != 'EOF' and not self.at_word('END_DATA_BLOCK'):
+                    while self.tok.kind != 'EOF' and not self.at_word('END_DATA_BLOCK') \
+                            and not self.at_stop():
                         self.advance()
+                    if not self.at_word('END_DATA_BLOCK'):
+                        self.warn('missing END_DATA_BLOCK', kind=A.Omitted)
+                        continue
                     self.advance()
                 elif t.kind == 'ID' and self._truncated_pou_keyword(t):
                     kw = self._truncated_pou_keyword(t)
@@ -160,8 +171,88 @@ class Parser:
                 while self.tok.kind != 'EOF' and not self.tok.is_kw(
                         'PROGRAM', 'FUNCTION_BLOCK', 'FUNCTION', 'CONFIGURATION', 'TYPE'):
                     self.advance()
+        self.repeated_names(prog)
+        self.link_globals(prog)
+        self.other_calls(prog)
         prog.warnings = self.warnings
         return prog
+
+    def repeated_names(self, prog):
+        """Only the first of the POUs with the same name is in the model (some
+        projects hold the same POU twice)."""
+        def code(pou):
+            return re.sub(r'\w*lines?=(?:\d+|None|\[[^\]]*\])', '', repr(pou)).upper()
+        for pou in prog.pous:
+            first = prog.pou(pou.name)
+            if first is not pou and code(first) != code(pou):
+                self.warnings.append(A.Omitted(
+                    '%s:%s: %s %s has the name of another POU: its code is not in the model'
+                    % (self.source_name or '<st>', pou.line, pou.kind, pou.name)))
+
+    def other_calls(self, prog):
+        """Reports the calls that the analysis does not follow: of a block in
+        an array, of the block that a block extends (``SUPER^()``), and of the
+        actions that are still in the program, from another POU (``fb1.Step()``),
+        with arguments or in an expression."""
+        names = set().union(*self.actions.values())
+        for pou in prog.pous:
+            for s in A.walk_stmts(pou.body):
+                calls = [(s.name, False)] if isinstance(s, A.CallStmt) else []
+                calls += [(c.name, c.name.upper() in STANDARD_FUNCTIONS and any(
+                    not a.output and (a.name or '').upper() != 'EN' for a in c.args))
+                          for e in A.stmt_exprs(s) for c in A.walk_expr(e) if isinstance(c, A.Call)]
+                for name, function in calls:        # MOVE(x) is the function, not an action Move
+                    before, _, last = name.upper().rpartition('.')
+                    if '[' in name:
+                        what = 'a block in an array'
+                    elif name.upper().startswith('SUPER^'):
+                        what = 'the block that this one extends'
+                    elif last not in names or function and not before \
+                            or A.callee(prog, pou, name) is not None:
+                        continue
+                    else:
+                        holder = A.callee(prog, pou, before) if before else pou
+                        if holder is not None and holder.var(last) is not None:
+                            continue                    # a standard block with that name
+                        what = 'an action'
+                    msg = '%s:%s: the call %s() of %s is not in the model' % (
+                        self.source_name or '<st>', s.line, name, what)
+                    if msg not in self.warnings:
+                        self.warnings.append(A.Omitted(msg))
+
+    def link_globals(self, prog):
+        """The VAR_GLOBAL of a program are global variables like the others;
+        a VAR_EXTERNAL that is none of them is reported, and so are another
+        view of a variable (``b AT w``) and an address of a VAR_TEMP or of a
+        variable of a function, which the standard does not allow."""
+        for pou in prog.pous:
+            for v in pou.vars:
+                if v.location and not v.location.startswith('%'):
+                    self.warnings.append(A.Omitted(
+                        '%s:%s: %s of %s is another view of the memory of %s: what they share is not in '
+                        'the model' % (self.source_name or '<st>', v.line, v.name, pou.name, v.location)))
+                elif v.location and (v.klass == A.TEMP or pou.kind == 'FUNCTION'
+                                   and v.klass not in (A.EXTERNAL, A.GLOBAL)):
+                    self.warnings.append(A.Omitted(
+                        '%s:%s: %s of the %s %s has an address but starts anew at every call: the '
+                        'value at the address is not in the model'
+                        % (self.source_name or '<st>', v.line, v.name,
+                           pou.kind.lower().replace('_', ' '), pou.name)))
+            for v in pou.vars_of(A.GLOBAL):
+                if v.name.upper() in {x.name.upper() for x in prog.shared_vars()}:
+                    self.warnings.append(A.Omitted(
+                        '%s:%s: the global variable %s of %s has the name of another one: they '
+                        'are one variable in the model'
+                        % (self.source_name or '<st>', v.line, v.name, pou.name)))
+                prog.global_vars.append(v)
+        known = {v.name.upper() for v in prog.shared_vars()}
+        for pou in prog.pous:
+            for v in pou.vars_of(A.EXTERNAL):
+                if v.name.upper() not in known:
+                    known.add(v.name.upper())
+                    self.warnings.append(
+                        '%s:%s: the global variable %s is not declared in the file: it can hold '
+                        'any value at every scan' % (self.source_name or '<st>', v.line, v.name))
 
     def _truncated_pou_keyword(self, t):
         word = t.text.upper()
@@ -177,6 +268,11 @@ class Parser:
         some contexts or dialects only, and are identifiers elsewhere."""
         return self.tok.kind == 'ID' and not self.tok.quoted and self.tok.text.upper() in words
 
+    def at_stop(self, *words):
+        """Whether another element of the file starts or ends here (``Program :
+        INT`` is a member of a structure)."""
+        return self.tok.is_kw(*words, *HARD_STOP) and not self.peek().is_op(':')
+
     def skip_line(self):
         line = self.tok.line
         while self.tok.kind != 'EOF' and self.tok.line == line:
@@ -184,9 +280,11 @@ class Parser:
 
     def skip_type_section(self):
         self.expect_kw('TYPE')
-        while self.tok.kind != 'EOF' and not self.tok.is_kw('END_TYPE'):
+        while self.tok.kind != 'EOF' and not self.tok.is_kw('END_TYPE') \
+                and not self.at_stop('VAR_GLOBAL'):
             self.advance()
-        self.accept_kw('END_TYPE')
+        if not self.accept_kw('END_TYPE'):
+            self.warn('missing END_TYPE', kind=A.Omitted)
 
     def parse_pou(self):
         start = self.advance()
@@ -216,7 +314,9 @@ class Parser:
             self.rename_globals(name, decls)
         self.fb_calls = {}
         chart = self.at_chart(decls)
-        body = self.parse_chart(end_kw, decls) if chart else self.parse_stmt_list({end_kw})
+        body = self.parse_chart(end_kw, name, decls) if chart else self.parse_stmt_list({end_kw})
+        if self.at_action():
+            body = self.parse_actions(end_kw, name, body)
         self.declare_fb_calls(decls)
         end = self.tok
         if end_word and self.at_word(end_word):
@@ -232,6 +332,86 @@ class Parser:
             self.advance()
         return A.Pou(kind=kind, name=name, vars=decls, body=body, return_type=ret,
                      language='SFC' if chart else 'ST', line=start.line, end_line=end.line)
+
+    # ---------------------------------------------------------------- actions
+    def at_action(self):
+        """Whether an ``ACTION name:`` starts here (the word is not
+        reserved: it can be the name of a variable)."""
+        return self.at_word('ACTION') and self.peek().kind in ('ID', 'KW') \
+            and self.peek(2).is_op(':')
+
+    def parse_action(self, end_kw):
+        """``ACTION name: statements END_ACTION`` as ``(name, body, line)``."""
+        line = self.advance().line
+        name = self.expect_ident()
+        self.expect_op(':')
+        words, self.stop_words = self.stop_words, self.stop_words | {'END_ACTION'}
+        body = self.parse_stmt_list({end_kw})
+        self.stop_words = words
+        self.end_element('END_ACTION')
+        return name, body, line
+
+    def parse_actions(self, end_kw, pou, body):
+        """The actions after the statements of a POU that is not a chart: a
+        call ``name();`` runs the code of the action, which uses the
+        variables of the POU. Returns ``body`` with that code in place of the
+        calls."""
+        actions = []
+        while self.at_action():
+            actions.append(self.parse_action(end_kw))
+        return self.inline_actions(actions, pou, [(body, None)])[0]
+
+    def inline_actions(self, actions, pou, roots, used=()):
+        """Copies the code of the ``actions``, a list of ``(name, body,
+        line)``, in place of their calls in the ``roots``: pairs of a body and
+        the name of the action that it belongs to, or None. The actions that
+        are neither called nor ``used`` (upper case names) are reported."""
+        known = {}
+        self.actions.setdefault(pou.upper(), set()).update(a[0].upper() for a in actions)
+        size = 0                        # statements added: the first copy of an action adds none
+        called = set(used)
+
+        def lost(action, why):
+            msg = '%s:%s: the action %s of %s %s: its code is not in the model' % (
+                self.source_name or '<st>', action[2], action[0], pou, why)
+            if msg not in self.warnings:
+                self.warnings.append(A.Omitted(msg))
+        for a in actions:
+            if known.setdefault(a[0].upper(), a) is not a:
+                lost(a, 'has the name of another one')
+        code = {key: (copy.deepcopy(a[1]), sum(1 for _ in A.walk_stmts(a[1])))
+                for key, a in known.items()}
+
+        def expand(stmts, active):
+            nonlocal size
+            out = []
+            for s in stmts:
+                key = s.name.upper() if isinstance(s, A.CallStmt) and not s.args else ''
+                for own in ('THIS^.', pou.upper() + '.'):       # THIS^.Step()
+                    key = key[len(own):] if key.startswith(own) else key
+                if key not in known:
+                    for block in A.nested_blocks(s):
+                        block[:] = expand(block, active)
+                    out.append(s)
+                    continue
+                body, length = code[key]
+                length = length + 1 if key in called else 0
+                called.add(key)
+                if key in active:
+                    lost(known[key], 'calls itself')
+                elif any(isinstance(x, A.Return) for x in A.walk_stmts(body)):
+                    lost(known[key], 'has a RETURN, which ends the action only')
+                elif size + length > MAX_ACTION_STATEMENTS or len(active) == MAX_ACTION_DEPTH:
+                    lost(known[key], 'is called in too many places, or through too many actions')
+                else:
+                    size += length
+                    out += expand(copy.deepcopy(body), active + (key,))
+            return out
+        out = [expand(body, (name.upper(),) if name else ()) for body, name in roots]
+        for key, action in known.items():
+            if key not in called:
+                lost(action, 'is not called by a statement %s(); of its body' % action[0])
+        return out
 
     # ------------------------------------------- sequential function charts
     def at_chart(self, decls):
@@ -255,7 +435,7 @@ class Parser:
                 self.steps[name.upper()] = name
         return bool(self.steps)
 
-    def parse_chart(self, end_kw, decls):
+    def parse_chart(self, end_kw, pou, decls):
         chart = sfc.Chart()
         words, self.stop_words = self.stop_words, self.stop_words | {'END_ACTION', 'END_TRANSITION'}
         while self.tok.kind != 'EOF' and not self.tok.is_kw(end_kw, *HARD_STOP):
@@ -266,11 +446,7 @@ class Parser:
                 elif self.at_word('TRANSITION'):
                     chart.transitions.append(self.parse_transition())
                 elif self.at_word('ACTION'):
-                    self.advance()
-                    name = self.expect_ident()
-                    self.expect_op(':')
-                    chart.actions.append((name, self.parse_stmt_list({end_kw}), t.line))
-                    self.end_element('END_ACTION')
+                    chart.actions.append(self.parse_action(end_kw))
                 else:
                     raise ParseError('unexpected %r in a chart' % t.text, t)
             except ParseError as err:
@@ -284,6 +460,16 @@ class Parser:
         if not any(s.initial for s in chart.steps):
             self.warnings.append('%s: the chart has no initial step: no step is ever active'
                                  % (self.source_name or '<st>'))
+        used = {a.action.upper() for s in chart.steps for a in s.actions}
+        roots = [(body, name) for name, body, _ in chart.actions] + [
+            (t.before, None) for t in chart.transitions]
+        bodies = self.inline_actions(chart.actions, pou, roots, used)
+        for t, body in zip(chart.transitions, bodies[len(chart.actions):]):
+            t.before = body
+        first = {}                              # of the actions with the same name
+        for a, body in zip(chart.actions, bodies):
+            first.setdefault(a[0].upper(), (a[0], body, a[2]))
+        chart.actions = list(first.values())
         body, hidden = sfc.lower(chart, decls, self.timed_steps, lambda msg, line, kind=A.Omitted:
                                  self.warnings.append(kind('%s:%s: %s' % (
                                      self.source_name or '<st>', line, msg))))
@@ -411,7 +597,7 @@ class Parser:
         while self.tok.kind != 'EOF' and not self.at_word('END_CONST'):
             start = self.tok
             if start.kind == 'KW' and start.value in HARD_STOP:
-                self.warn('missing END_CONST')
+                self.warn('missing END_CONST', kind=A.Omitted)
                 return decls
             try:
                 name = self.expect_ident()
@@ -423,7 +609,7 @@ class Parser:
                 decls.append(A.VarDecl(name=name, type=vtype, klass=A.LOCAL, init=value,
                                        constant=True, line=start.line))
             except ParseError as err:
-                self.warn(err.msg, err.token or start)
+                self.warn(err.msg, err.token or start, A.Omitted)
                 self.skip_to_semicolon()
         self.advance()
         return decls
@@ -440,15 +626,15 @@ class Parser:
         while self.tok.kind != 'EOF' and not self.tok.is_kw('END_VAR'):
             if self.tok.kind == 'KW' and (self.tok.value in HARD_STOP or
                                           self.tok.value in VAR_SECTIONS):
-                self.warn('missing END_VAR')
-                return decls
+                break
             start = self.tok
             try:
                 decls.extend(self.parse_decl(klass, constant))
             except ParseError as err:
-                self.warn(err.msg, err.token or start)
+                self.warn(err.msg, err.token or start, A.Omitted)
                 self.skip_to_semicolon(stop_kws={'END_VAR'})
-        self.accept_kw('END_VAR')
+        if not self.accept_kw('END_VAR'):       # the code after it is read as declarations
+            self.warn('missing END_VAR', kind=A.Omitted)
         return decls
 
     def parse_decl(self, klass, constant):
@@ -461,6 +647,8 @@ class Parser:
             location = self.advance().text.upper()
         self.expect_op(':')
         vtype = self.parse_type()
+        if location is None and self.accept_kw('AT'):   # x : BOOL AT %QX0.0 (OpenPLC Editor)
+            location = self.advance().text.upper()
         init = None
         if self.at_assign():
             self.expect_op(':=')
@@ -474,16 +662,39 @@ class Parser:
             self.expect_op('[')
             dims = []
             while True:
-                lo = self.parse_expr()
-                self.expect_op('..')
-                hi = self.parse_expr()
-                dims.append('%s..%s' % (lo, hi))
+                if self.accept_op('*'):                 # any length
+                    dims.append('*')
+                else:
+                    lo = self.parse_expr()
+                    self.expect_op('..')
+                    hi = self.parse_expr()
+                    dims.append('%s..%s' % (lo, hi))
                 if not self.accept_op(','):
                     break
             self.expect_op(']')
             self.expect_kw('OF')
             return 'ARRAY[%s] OF %s' % (','.join(dims), self.parse_type())
+        # the types without a name are not modelled: any value
+        if self.tok.is_op('('):                         # (off, on := 4)
+            depth = 0
+            while self.tok.kind != 'EOF':
+                t = self.advance()
+                depth += t.is_op('(') - t.is_op(')')
+                if not depth:
+                    return 'ENUM'
+        if self.accept_kw('STRUCT'):
+            depth = 1
+            while depth:
+                if self.tok.kind == 'EOF' or self.at_stop('END_VAR'):
+                    raise ParseError('missing END_STRUCT', self.tok)
+                word = self.advance()
+                depth += word.is_kw('STRUCT') - word.is_kw('END_STRUCT')
+            return 'STRUCT'
         name = self.expect_ident()
+        if name.upper() in ('POINTER', 'REFERENCE', 'REF_TO') and self.tok.kind in ('ID', 'KW'):
+            if name.upper() != 'REF_TO':
+                self.expect_ident()                     # TO
+            return 'POINTER TO ' + self.parse_type()
         while self.tok.is_op('.') and self.peek().kind in ('ID', 'KW'):
             self.advance()
             name += '.' + self.expect_ident()
@@ -492,7 +703,7 @@ class Parser:
             size = self.advance().text
             self.expect_op(close)
             name = '%s[%s]' % (name, size)
-        elif name.upper() in _ELEMENTARY and self.tok.is_op('('):
+        elif name.upper() in ELEMENTARY_TYPES and self.tok.is_op('('):
             # subrange INT (0..100): modelled as its base type, which allows
             # more values than the subrange
             self.advance()
@@ -502,11 +713,12 @@ class Parser:
             self.expect_op(')')
         if self.siemens:
             name = SIEMENS_FBS.get(name.upper(), name)
-        return name.upper() if name.upper() in _ELEMENTARY else name
+        return name.upper() if name.upper() in ELEMENTARY_TYPES else name
 
     def parse_initializer(self):
         if self.tok.is_op('[', '('):
-            # structured / array initialiser: kept as an opaque string
+            # structured / array initialiser: its text, and for a structure
+            # the initial values of the members (_struct_members)
             if self.tok.is_op('(') and not self._looks_like_struct_init():
                 return self.parse_expr()
             depth = 0
@@ -521,8 +733,29 @@ class Parser:
                         break
                 self.advance()
             text = ' '.join(t.text for t in self.tokens[start:self.pos])
-            return A.Const(text, 'STRUCT', text)
+            return A.Const(self._struct_members(start) or text, 'STRUCT', text)
         return self.parse_expr()
+
+    def _struct_members(self, start):
+        """The members of the structured initialiser that begins at the token
+        ``start``, as ``((name, expression), ...)``; None for an array or
+        what cannot be read."""
+        end, self.pos = self.pos, start
+        members = []
+        try:
+            self.expect_op('(')
+            while not self.tok.is_op(')'):
+                name = self.expect_ident()
+                self.expect_op(':=')
+                members.append((name, self.parse_initializer()))
+                if not self.accept_op(','):
+                    break
+            self.expect_op(')')
+            return tuple(members) if self.pos == end else None
+        except ParseError:
+            return None
+        finally:
+            self.pos = end
 
     def _looks_like_struct_init(self):
         return self.peek().kind == 'ID' and self.peek(2).is_op(':=')
@@ -543,6 +776,9 @@ class Parser:
                     self.expect_ident()
             elif t.is_kw('TASK'):
                 self.skip_to_semicolon()
+            elif t.is_kw('FUNCTION_BLOCK', 'FUNCTION', 'CONFIGURATION', 'TYPE') or \
+                    t.is_kw('PROGRAM') and not (self.peek(2).is_op(':') or self.peek(2).is_kw('WITH')):
+                break
             elif t.is_kw('PROGRAM'):
                 self.advance()
                 iname = self.expect_ident()
@@ -552,13 +788,17 @@ class Parser:
                 self.expect_op(':')
                 ptype = self.expect_ident()
                 conf.instances.append(A.ProgramInstance(iname, task, ptype))
+                if self.tok.is_op('(') and not self.peek().is_op(')'):
+                    self.warn('the connections of the program %s are not in the model' % iname,
+                              kind=A.Omitted)
                 self.skip_to_semicolon()
             elif t.is_kw('END_RESOURCE'):
                 self.advance()
                 self.accept_op(';')
             else:
                 self.advance()
-        self.accept_kw('END_CONFIGURATION')
+        if not self.accept_kw('END_CONFIGURATION'):
+            self.warn('missing END_CONFIGURATION', kind=A.Omitted)
         return conf
 
     # ------------------------------------------------------------- statements
@@ -591,7 +831,7 @@ class Parser:
                 self.advance()
                 self.accept_op(';')
                 continue
-            if self.at_word(*self.stop_words):
+            if self.at_word(*self.stop_words) or self.at_action():
                 return stmts
             if self.at_word('REGION') and not self.peek().is_op(':=', '(', '.', '['):
                 self.skip_line()                # its name is free text
@@ -995,7 +1235,7 @@ class Parser:
         return args
 
 
-_ELEMENTARY = {
+ELEMENTARY_TYPES = {
     'BOOL', 'SINT', 'INT', 'DINT', 'LINT', 'USINT', 'UINT', 'UDINT', 'ULINT',
     'REAL', 'LREAL', 'TIME', 'LTIME', 'DATE', 'TIME_OF_DAY', 'TOD',
     'DATE_AND_TIME', 'DT', 'STRING', 'WSTRING', 'BYTE', 'WORD', 'DWORD', 'LWORD',

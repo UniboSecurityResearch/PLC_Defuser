@@ -28,12 +28,16 @@ from dataclasses import dataclass, field
 from typing import Dict, List
 
 from ..st import ast as A
-from ..stdlib import STD_FB_MEMBERS, TIMER_FBS, COUNTER_FBS, FB_INPUT_ALIASES
+from ..locations import AddressMap, Locations, configured_programs, direct_variable, reached
+from ..stdlib import (STD_FB_MEMBERS, TIMER_FBS, COUNTER_FBS, FB_INPUT_ALIASES,
+                      STANDARD_FUNCTIONS, ordered_inputs, std_inputs)
+from ..st.parser import ELEMENTARY_TYPES
 from .terms import (TermManager, BOOL, I32, I64, F32, F64, iec_sort, default_value,
                     coerce_value)
 
 DT = '__DT'                 # time elapsed since the previous scan (ms)
 DEFAULT_SCAN_MS = 20
+KEPT = ('state', 'memory')  # kinds of variables that hold their value until the next scan
 
 _CMP_FUNCS = {'GT': 'gt', 'GE': 'ge', 'EQ': 'eq', 'LE': 'le', 'LT': 'lt', 'NE': 'ne'}
 _ARITH_FUNCS = {'ADD': 'add', 'SUB': 'sub', 'MUL': 'mul', 'DIV': 'div', 'MOD': 'mod'}
@@ -53,44 +57,47 @@ def _is_literal(e):
         and isinstance(e.value, (int, float)) and (e.type or '').upper() in ('', 'ANY_REAL', 'ANY_INT')
 
 
-def _pous_in_model(program, roots):
-    """Names (upper case) of the POUs executed by ``roots``: their function
-    block instances and the functions they call, transitively."""
-    out, todo = set(), list(roots)
-    while todo:
-        pou = todo.pop()
-        if pou.name.upper() in out:
-            continue
-        out.add(pou.name.upper())
-        names = [v.type for v in pou.vars if v.type]
-        for st in A.walk_stmts(pou.body):
-            names += A.stmt_calls(st) if isinstance(st, (A.Assign, A.CallStmt)) else []
-            for e in A.stmt_exprs(st):
-                names += [c.name for c in A.walk_expr(e) if isinstance(c, A.Call)]
-        for n in names:
-            p = program.pou(n)
-            if p is not None and p.name.upper() not in out:
-                todo.append(p)
+def _written_globals(pou, program):
+    """Names (upper case) written by ``pou`` that are not its own locals."""
+    return A.written_names(pou, program) - {v.name.upper() for v in pou.vars
+                                            if v.klass not in (A.EXTERNAL, A.GLOBAL)}
+
+
+def _in_order(variables):
+    """The declarations, each after those that its initial value mentions."""
+    by_name = {v.name.upper(): v for v in variables}
+    out, seen = [], set()
+
+    def mentioned(init):
+        if isinstance(init, A.Const):
+            members = init.value if isinstance(init.value, tuple) else ()
+            return [n for _, value in members for n in mentioned(value)]
+        return [n.upper() for n in A.expr_vars(init)] if init is not None else []
+
+    def visit(v):
+        if id(v) not in seen:
+            seen.add(id(v))
+            for n in mentioned(v.init):
+                if n in by_name:
+                    visit(by_name[n])
+            out.append(v)
+    for v in variables:
+        visit(v)
     return out
 
 
-def _written_globals(pou):
-    """Names (upper case) assigned by ``pou`` that are not its own locals."""
-    local = {v.name.upper() for v in pou.vars if v.klass != A.EXTERNAL}
+def _read_names(pou):
+    """Names (upper case) of the variables that the code of ``pou`` reads."""
     out = set()
-    for st in A.walk_stmts(pou.body):
-        targets = []
-        if isinstance(st, A.Assign):
-            targets.append(st.target)
-            if isinstance(st.value, A.Call):
-                targets += [a.value for a in st.value.args if a.output]
-        elif isinstance(st, A.CallStmt):
-            targets += [a.value for a in st.args if a.output]
-        for t in targets:
-            while isinstance(t, A.Index):
-                t = t.base
-            if isinstance(t, A.Var) and t.name.split('.')[0].upper() not in local:
-                out.add(t.name.split('.')[0].upper())
+    for s in A.walk_stmts(pou.body):
+        exprs = [s.value] if isinstance(s, A.Assign) else A.stmt_exprs(s)
+        written = [a.value for e in exprs for c in A.walk_expr(e) if isinstance(c, A.Call)
+                   for a in c.args if a.output]
+        if isinstance(s, A.CallStmt):
+            written += [a.value for a in s.args if a.output]
+        for e in exprs:
+            out.update(x.name.split('.')[0].upper() for x in A.walk_expr(e)
+                       if isinstance(x, A.Var) and not any(x is w for w in written))
     return out
 
 
@@ -102,10 +109,11 @@ class Flag:
 
 
 class Frame:
-    def __init__(self, pou, prefix, names, tm):
+    def __init__(self, pou, prefix, names, tm, path=''):
         self.pou = pou
         self.prefix = prefix
         self.names = names
+        self.path = path         # '@' and the site of the call, for code with many callers
         self.ret = Flag(tm.false)
         self.loops = []          # per loop: [EXIT flag, CONTINUE flag of the current iteration]
 
@@ -141,12 +149,33 @@ class TransitionSystem:
         return dag_size(list(self.next.values()) + list(self.hangs.values()))
 
 
+def _first_values(program, name):
+    """The initial values of every instance of the function block ``name``
+    (upper case) in the program, as ``{'.member': value}``."""
+    known, configured = program.first_values, configured_programs(program)
+    # those that run; without any, those in the POUs that never run
+    for roots in (configured, program.pous):
+        if name in known or not roots:
+            continue
+        whole = Executor(program, roots=[p.name for p in roots], survey=True)
+        found = {}
+        for prefix, pou in whole.instances:
+            # in a library, a POU itself stands for an instance in another file
+            if prefix != pou.name.upper() or not configured:
+                found.setdefault(pou.name.upper(), []).append(
+                    {k[len(prefix):]: whole.inits[k].val for k in whole._members(prefix)})
+        for block, values in found.items():
+            known.setdefault(block, values)
+    return known.setdefault(name, [])
+
+
 class Executor:
     """Symbolic (``concrete=False``) or concrete execution of scan cycles."""
 
     def __init__(self, program, unroll=4, concrete=False, max_iter=100000, roots=None,
-                 tm=None, lasso=2, faults='environment'):
+                 tm=None, lasso=2, faults='environment', memory='environment', survey=False):
         self.program = program
+        self.survey = survey                      # only the declarations, for _first_values
         self.tm = tm or TermManager()
         self.unroll = max(unroll, lasso)
         self.lasso = lasso
@@ -156,17 +185,25 @@ class Executor:
         # by zero, ...), a __TRY body can be aborted at any scan by a runtime
         # fault (I/O, memory, watchdog): a nondeterministic input per __TRY
         self.faults = faults
+        if memory not in ('environment', 'program'):
+            raise ValueError("memory must be 'environment' or 'program'")
+        # 'environment': an external client (Modbus, an HMI) can overwrite at
+        # any scan the %M memory that the program writes; 'program': it cannot
+        self.memory = memory
         self.concrete = concrete
         self.max_iter = max_iter
         self.ts = TransitionSystem(self.tm, unroll=self.unroll)
         self.sorts = {}
-        self.kinds = {}                           # key -> state | input | temp
+        self.kinds = {}                           # key -> state | input | memory | temp
         self.inits = {}
         self.env = {}
         self.instances = []                       # (prefix, pou)
         self.global_keys = {}
         self.site = ''
         self.site_counts = {}
+        self.ordinals = {}                        # see _site
+        self.calls_of = {}
+        self.calls_here = 0
         self.iter_path = []
         self.init_nd = 0                          # see _init_term
         self.in_init = False
@@ -215,34 +252,162 @@ class Executor:
     # --------------------------------------------------------- declarations
     def _declare_all(self, roots):
         prog = self.program
-        gvars = list(prog.global_vars)
-        for conf in prog.configurations:
-            gvars += conf.global_vars
-        outside = set()
-        if roots is not None:
-            roots = [prog.pou(r) if isinstance(r, str) else r for r in roots]
-            # a POU modelled on its own: the globals that the rest of the
-            # program writes can hold any value at every scan
-            inside = _pous_in_model(prog, [r for r in roots if r is not None])
-            for pou in prog.pous:
-                if pou.name.upper() not in inside:
-                    outside |= _written_globals(pou)
-        for v in gvars:
-            key = 'G.' + v.name.upper()
-            self.global_keys[v.name.upper()] = key
-            loc = (v.location or '').upper()
-            kind = 'input' if loc.startswith('%I') or loc.startswith('%M') \
-                or v.name.upper() in outside else 'state'
-            self._declare(key, v, kind, None)
-        if roots is None:
+        gvars = prog.shared_vars()
+        configured = configured_programs(prog)
+        whole = roots is None
+        if whole:                       # a program with two instances is modelled once
             roots = prog.root_programs()
+        else:
+            roots = [prog.pou(r) if isinstance(r, str) else r for r in roots]
+            roots = [r for r in roots if r is not None]
+        blocks = {p.name.upper() for p in prog.pous if p.kind == 'FUNCTION_BLOCK'}
+        inside = reached(prog, roots)
+        self.locations = Locations(prog, roots)
+        self.located = []               # (declaration, key) of the variables with an address
+        # types of the blocks that a call can reach under another name
+        self.passed = {(v.type or '').upper() for p in prog.pous for v in p.vars_of(A.INOUT)}
+        self.links = {}                 # key -> [(key at the same address, same variable)]
+        self.names_of = {}              # key -> the first name of the same input or memory
+        self.variants = []              # initial values of the instances of a block
+        # what also runs outside of the model: the globals that it writes can
+        # hold any value at every scan
+        many = [r for r in roots if r.kind != 'FUNCTION' and self.locations.count(r.name.upper()) > 1]
+        if not configured:                          # a library
+            many = prog.pous
+        self.elsewhere = reached(prog, many) | reached(
+            prog, configured, stop={r.name.upper() for r in roots})
+        for p in roots if whole else ():
+            if configured.count(p) > 1:
+                self.warn('program %s has %d instances: one is in the model, and the global '
+                          'variables that it writes can hold any value at every scan'
+                          % (p.name, configured.count(p)))
+        self.outside = set()
+        for pou in prog.pous:
+            if pou.name.upper() in self.elsewhere:
+                self.outside |= _written_globals(pou, prog)
+        # all the names first, then the variables and the blocks that use them
+        for v in gvars:
+            self.global_keys[v.name.upper()] = 'G.' + v.name.upper()
+        elsewhere = {}                  # declared in another file (the parser says so)
+        for pou in prog.pous:
+            for v in pou.vars_of(A.EXTERNAL) if pou.name.upper() in inside else ():
+                if v.name.upper() not in self.global_keys:
+                    self.global_keys[v.name.upper()] = 'G.' + v.name.upper()
+                    elsewhere[v.name.upper()] = v
+        for v in _in_order([v for v in gvars if (v.type or '').upper() not in blocks]) + _in_order(
+                [v for v in gvars if (v.type or '').upper() in blocks]):
+            key = 'G.' + v.name.upper()
+            kind = self._kind(v, key)
+            self._declare(key, v, 'input' if v.name.upper() in self.outside else kind, None)
+        for name, v in elsewhere.items():
+            # one variable for all the POUs, with any value at every scan
+            self._declare('G.' + name, v, 'input', None)
         self.roots = []
         for r in roots:                 # a name declared twice is one program: the first
-            if r is not None and r.name.upper() not in [p.name.upper() for p in self.roots]:
+            if r.name.upper() not in [p.name.upper() for p in self.roots]:
                 self.roots.append(r)
         for p in self.roots:
             self.ts.roots.append(p.name)
             self._declare_instance(p, p.name.upper(), program=True)
+            if p.kind == 'FUNCTION_BLOCK' and not self.survey:
+                self._declared_values(p)
+        self._link_addresses(set().union(*(_read_names(p) for p in prog.pous
+                                           if p.name.upper() in inside)))
+
+    def _members(self, key):
+        """The keys of the variables of the block instance ``key``."""
+        return [k for k in self.sorts if k.startswith(key + '.')]
+
+    # ------------------------------------------------------------- addresses
+    def _kind(self, decl, key):
+        """How the value of a variable reaches the next scan. One without an
+        address keeps it. The value of ``%I`` and of a location that the
+        program never writes comes from outside; an external client (Modbus,
+        an HMI) can also overwrite the ``%M`` memory that the program writes."""
+        loc = (decl.location or '').upper()
+        if not loc:
+            return 'state'
+        self.located.append((decl, key))
+        if loc.startswith('%I'):
+            return 'input'
+        writers = self.locations.writers(decl)
+        if not writers or any(w.owner in self.elsewhere or w.owner is None
+                              and w.decl.name.upper() in self.outside for w in writers):
+            return 'input'
+        return 'memory' if loc.startswith('%M') and self.memory == 'environment' else 'state'
+
+    def _link_addresses(self, read):
+        """Fills ``self.links``, and reports the addresses whose value is not
+        exact. ``read``: names of the variables that the model reads."""
+        self.addresses = AddressMap()
+        for item in self.located:
+            self.addresses.add(item[0], item)
+        for item in self.located:
+            decl, key = item
+            found = [(x[1], same and self.sorts.get(x[1]) == self.sorts.get(key))
+                     for x, same in self.addresses.find(decl) if x[1] != key and x[1] in self.sorts]
+            if key not in self.sorts or not found:
+                continue
+            self.links[key] = found
+            if self.kinds[key] != 'state':
+                continue
+            for other, same in found:
+                if not same:
+                    self.warn('%s and %s share memory (%s): after a write to one, the other can '
+                              'hold any value' % (*sorted((key, other)), decl.location))
+                a, b = self.inits[key], self.inits[other]
+                if a.val != b.val if same else a.val or b.val:
+                    self.warn('%s has different initial values under its names: it can hold any '
+                              'value at every scan' % decl.location)
+                    self.kinds[key] = 'input'
+        order = {key: i for i, key in enumerate(self.sorts)}
+        for key, found in self.links.items():
+            first = min([key] + [k for k, same in found if same and self.kinds[k] == self.kinds[key]],
+                        key=order.get)
+            if first != key and self.kinds[key] in ('input', 'memory'):
+                self.names_of[key] = first
+        for item in self.located:
+            decl, key = item
+            if decl.name.upper() in read and decl.location.upper().startswith('%Q'):
+                near = {w.decl.location.upper() for w, _ in self.locations.all_sizes.find(decl)} - {
+                    w.decl.location.upper() for w in self.locations.writers(decl)}
+                if near:
+                    self.warn('%s and %s are separate memories, as in OpenPLC: where they overlap '
+                              '(CODESYS) the value of %s is not exact'
+                              % (decl.location, ', '.join(sorted(near)), key))
+        used = sorted({'%s (%s)' % (v.location.upper(), v.name) for v, key in self.located
+                       if self.kinds.get(key) == 'memory' and v.name.upper() in read})
+        if used:
+            self.warn('memory that the program uses and an external client (Modbus, HMI) can '
+                      'overwrite: %s. It can hold any value at every scan; with --memory-model '
+                      'program it keeps the value that the program writes' % ', '.join(used))
+
+    # -------------------------------------------------------- initial values
+    def _declared_values(self, pou):
+        """A function block modelled on its own starts with the initial values
+        that the declarations of its instances give it. When they differ, the
+        input ``__INSTANCE`` chooses the instance in the first scan."""
+        declared = [v for p in self.program.pous for v in p.vars] + self.program.shared_vars()
+        if not any(isinstance(v.init, A.Const) and isinstance(v.init.value, tuple) for v in declared):
+            return                      # all the instances start with the values of the block
+        prefix = pou.name.upper()
+        members = [k for k in self._members(prefix) if self.kinds[k] == 'state']
+        variants = []
+        for values in _first_values(self.program, prefix):
+            x = {k: self.tm.const(values[k[len(prefix):]], self.sorts[k]) for k in members
+                 if k[len(prefix):] in values}
+            if x not in variants:
+                variants.append(x)
+        if variants:
+            self.inits.update(variants[0])
+        self.variants = [{k: v for k, v in x.items() if any(v is not y.get(k) for y in variants)}
+                         for x in variants]
+        if len(variants) > 1 and any(self.variants):
+            for key, sort, kind, init in (('__FIRST', BOOL, 'state', self.tm.true),
+                                          ('__INSTANCE', I32, 'input', self.tm.const(0, I32))):
+                self.sorts[key], self.kinds[key], self.inits[key] = sort, kind, init
+        else:
+            self.variants = []
 
     def _init_term(self, decl, sort, names=None):
         if decl.init is None:
@@ -272,17 +437,40 @@ class Executor:
             self.kinds[key] = kind
             self.inits[key] = self._init_term(decl, sort, names)
             return
-        if t in STD_FB_MEMBERS:
-            self._declare_std_fb(key, t)
-            return
         fb = self.program.pou(t)
-        if fb is not None and fb.kind == 'FUNCTION_BLOCK':
-            self._declare_instance(fb, key)
+        if t in STD_FB_MEMBERS or fb is not None and fb.kind == 'FUNCTION_BLOCK':
+            if t in STD_FB_MEMBERS:
+                self._declare_std_fb(key, t)
+            else:
+                self._declare_instance(fb, key)
+            self._init_members(key, decl.init, names)
+            if kind == 'input':                     # other code calls it, or can write it
+                self.kinds.update((k, kind) for k in self._members(key))
             return
         self.warn('unsupported type %s of %s: modelled as a free 32-bit integer' % (t, key))
         self.sorts[key] = I32
         self.kinds[key] = 'input'
         self.inits[key] = self.tm.default(I32)
+
+    def _init_members(self, key, init, names):
+        """The initial values that a declaration gives to the variables of a
+        function block instance: ``t1 : TON := (PT := T#5s)``."""
+        if init is None:
+            return
+        if not (isinstance(init, A.Const) and isinstance(init.value, tuple)):
+            self.warn('initial value %s of the function block %s ignored' % (init, key))
+            return
+        aliases = FB_INPUT_ALIASES.get(getattr(self, 'std_types', {}).get(key), {})
+        for name, value in init.value:
+            member = '%s.%s' % (key, aliases.get(name.upper(), name.upper()))
+            if member in self.sorts:
+                self.inits[member] = self._init_term(
+                    A.VarDecl(member, '', A.LOCAL, init=value), self.sorts[member], names)
+            elif self._is_instance(member):
+                self._init_members(member, value, names)
+            else:
+                self.warn('initial value of %s ignored: %s has no such variable'
+                          % (member, key))
 
     def _declare_std_fb(self, key, t):
         for m, mt in STD_FB_MEMBERS[t].items():
@@ -306,7 +494,7 @@ class Executor:
     def _declare_instance(self, pou, prefix, program=False):
         names = {}
         for v in pou.vars:
-            if v.klass == A.EXTERNAL and v.name.upper() in self.global_keys:
+            if v.klass in (A.EXTERNAL, A.GLOBAL) and v.name.upper() in self.global_keys:
                 names[v.name.upper()] = self.global_keys[v.name.upper()]
             else:
                 names[v.name.upper()] = '%s.%s' % (prefix, v.name.upper())
@@ -320,20 +508,25 @@ class Executor:
             names[pou.name.upper()] = rkey
             rs = iec_sort((pou.return_type or '').upper()) or I32
             self.sorts[rkey], self.kinds[rkey], self.inits[rkey] = rs, 'temp', self.tm.default(rs)
-        for v in pou.vars:
-            if v.klass == A.EXTERNAL and v.name.upper() in self.global_keys:
+        for v in _in_order(pou.vars):
+            if v.klass in (A.EXTERNAL, A.GLOBAL) and v.name.upper() in self.global_keys:
                 continue
             key = names[v.name.upper()]
-            loc = (v.location or '').upper()
-            if v.klass == A.TEMP or v.name.upper().startswith('_TMP_') or (
-                    is_function and v.klass not in (A.INPUT, A.INOUT)):
+            if v.klass == A.TEMP or (is_function and v.klass not in (A.INPUT, A.INOUT)):
                 kind = 'temp'
-            elif program and (v.klass in (A.INPUT, A.INOUT) or loc.startswith('%I')
-                              or loc.startswith('%M')):
-                kind = 'input'
+            elif program and v.klass in (A.INPUT, A.INOUT) and not (
+                    v.location and pou.kind == 'PROGRAM'):
+                kind = 'input'                  # what the caller gives
+                if v.location:
+                    self.located.append((v, key))
             else:
-                kind = 'state'
+                kind = self._kind(v, key)
             self._declare(key, v, kind, names)
+            if v.klass == A.TEMP and self._is_instance(key):
+                located = {k for _, k in self.located}
+                for k in self._members(key):
+                    if self.kinds[k] == 'state' and k not in located:
+                        self.kinds[k] = 'temp'
         for key in self._free_loop_variables(pou, names, prefix):
             self.sorts[key], self.kinds[key], self.inits[key] = I32, 'input', self.tm.default(I32)
         if not program or pou.kind == 'FUNCTION_BLOCK':
@@ -380,14 +573,19 @@ class Executor:
             kind = self.kinds.get(key)
             if kind is None:
                 continue
-            if kind == 'temp':
+            if key in self.names_of:
+                self.env[key] = self.env[self.names_of[key]]
+            elif kind == 'temp':
                 self.env[key] = self.inits[key]
             elif self.concrete:
-                src = state_values if kind == 'state' else self.concrete_inputs
-                if src is not None and key in src:
-                    self.env[key] = tm.const(src[key], sort)
-                else:
-                    self.env[key] = self.inits[key]
+                # a memory location keeps its value unless the inputs of the
+                # scan give another one
+                self.env[key] = self.inits[key]
+                for src, kinds in ((self.concrete_inputs, ('input', 'memory')),
+                                   (state_values, ('state', 'memory'))):
+                    if kind in kinds and src is not None and key in src:
+                        self.env[key] = tm.const(src[key], sort)
+                        break
             else:
                 sym = tm.sym(key, sort)
                 self.env[key] = sym
@@ -395,6 +593,13 @@ class Executor:
                     self.ts.states[key] = (sym, self.inits[key])
                 else:
                     self.ts.inputs[key] = sym
+        if self.variants:               # see _declared_values
+            for i, variant in enumerate(self.variants[1:], 1):
+                chosen = tm.and_(self.env['__FIRST'],
+                                 tm.eq(self.env['__INSTANCE'], tm.const(i, I32)))
+                for key, value in variant.items():
+                    self.env[key] = tm.ite(chosen, value, self.env[key])
+            self.env['__FIRST'] = tm.false
         # the scan time is a TIME (32-bit, ms); a negative value means 0
         if self.concrete:
             dt = self.concrete_inputs.get(DT, DEFAULT_SCAN_MS)
@@ -458,19 +663,49 @@ class Executor:
             self.warn('assignment to unknown variable %s ignored' % key)
             return
         old = self.env.get(key, self.inits.get(key))
-        self.env[key] = self.tm.ite(guard, self.tm.cast(value, sort), old)
+        value = self.tm.cast(value, sort)
+        self.env[key] = self.tm.ite(guard, value, old)
         if self.write_log is not None:
             self.write_log.add(key)
+        self._write_others(self.links.get(key, ()), value, guard)
+
+    def _write_others(self, links, value, guard):
+        """A write to an address changes all the variables at that address."""
+        done = {}                       # the names of one address get the same value
+        for other, same in links:
+            new = value if same else done.get(other)
+            if new is None:
+                new = self.nondet(self.sorts[other], 'mem')
+                done.update((k, new) for k, same in self.links.get(other, ()) if same)
+            self.env[other] = self.tm.ite(guard, new, self.env.get(other, self.inits[other]))
+            if self.write_log is not None:
+                self.write_log.add(other)
 
     def write_var(self, frame, target, value, guard):
         if isinstance(target, A.Var):
             key = self.resolve(frame, target.name)
-            if key is None:
+            if key is not None:
+                self.write(key, value, guard)
+                return
+            if not target.name.startswith('%'):
                 self.warn('assignment to unknown variable %s ignored' % target.name)
                 return
-            self.write(key, value, guard)
-        else:
-            self.warn('assignment to %s (arrays/structures) not modelled' % target)
+            self.warn('%s used as a variable: when it is read it can hold any value' % target.name)
+            others = [(k, same) for (_, k), same in self.addresses.find(
+                direct_variable(target.name)) if k in self.sorts]
+            for k, same in others:
+                s, x = self.sorts[k], value.sort
+                if same and (s == x or not s.is_float and not x.is_float and s.is_bool == x.is_bool):
+                    self.write(k, value, guard)         # and the other names of the address
+                    return
+            self._write_others([(k, False) for k, _ in others], None, guard)
+            return
+        self.warn('assignment to %s (arrays/structures) not modelled' % target)
+        while isinstance(target, A.Index):
+            target = target.base
+        if isinstance(target, A.Var):
+            self._write_others([(k, False) for k, _ in self.links.get(
+                self.resolve(frame, target.name), ())], None, guard)
 
     # ------------------------------------------------------------ expressions
     def ev(self, e, frame, g):
@@ -604,10 +839,6 @@ class Executor:
         return tm.false
 
     # ---------------------------------------------------------------- calls
-    @staticmethod
-    def _positional(args):
-        return [a.value for a in args if a.name is None and not a.output]
-
     def _named(self, args, name):
         for a in args:
             if a.name is not None and not a.output and a.name.upper() == name:
@@ -623,10 +854,12 @@ class Executor:
         if pou is not None and pou.kind == 'FUNCTION':
             result = self.call_function(pou, call.args, frame, g, en)
         else:
-            ins = [a.value for a in call.args
-                   if not a.output and not (a.name and a.name.upper() == 'EN')]
-            vals = self.adapt_literals(ins, [self.ev(x, frame, g) for x in ins])
-            result = self.std_function(name, call.args, vals, frame, g)
+            ins = ordered_inputs(name, call.args)
+            given = [x for x in ins if x is not None]
+            vals = self.adapt_literals(given, [self.ev(x, frame, g) for x in given])
+            if len(given) < len(ins):
+                vals = self._missing_inputs(name, ins, vals)
+            result = self.std_function(name, vals)
             if not en.is_const or not en.val:
                 result = tm.ite(en, result, tm.default(result.sort))
         if outputs:
@@ -643,13 +876,32 @@ class Executor:
                                    if isinstance(a.value, A.Var) else None, g)
         return result
 
+    def _missing_inputs(self, name, ins, vals):
+        """``vals`` with the initial value of the type for the inputs of a
+        standard function that the call leaves out."""
+        self.warn('a call of %s leaves out an input: modelled as 0' % name)
+        rest = iter(vals)
+        vals = [None if x is None else next(rest) for x in ins]
+        selector = {'SEL': BOOL, 'MUX': I32}.get(name)      # its type is not that of the others
+        sort = next((v.sort for v in vals[1 if selector else 0:] if v is not None), I32)
+        return [v if v is not None else self.tm.default(selector if selector and not i else sort)
+                for i, v in enumerate(vals)]
+
     def _free(self, key, g):
         """The variable ``key`` takes any value."""
         if key in self.sorts:
             self.write(key, self.nondet(self.sorts[key]), g)
 
-    def std_function(self, name, args, vals, frame, g):
+    def std_function(self, name, vals):
+        """The result of the standard function ``name`` for the values of its
+        inputs, in the order of its parameters."""
         tm = self.tm
+        if not vals or name == 'MUX' and len(vals) < 2:
+            self.warn('function %s called without inputs modelled as a free value' % name)
+            return self.nondet(I32)
+
+        def arg(pos):
+            return vals[pos] if pos < len(vals) else tm.false
         if name in _ARITH_FUNCS:
             out = vals[0]
             for v in vals[1:]:
@@ -676,26 +928,20 @@ class Executor:
         if name == 'MOVE':
             return vals[0]
         if name == 'SEL':
-            gv = self._arg_by(args, vals, 'G', 0)
-            i0, i1 = self._arg_by(args, vals, 'IN0', 1), self._arg_by(args, vals, 'IN1', 2)
-            i0, i1 = tm.unify(i0, i1, arith=True)
-            return tm.ite(self.to_bool(gv), i1, i0)
+            i0, i1 = tm.unify(arg(1), arg(2), arith=True)
+            return tm.ite(self.to_bool(arg(0)), i1, i0)
         if name in ('MAX', 'MIN'):
             out = vals[0]
             for v in vals[1:]:
                 out = tm.max_(out, v) if name == 'MAX' else tm.min_(out, v)
             return out
         if name == 'LIMIT':
-            mn = self._arg_by(args, vals, 'MN', 0)
-            x = self._arg_by(args, vals, 'IN', 1)
-            mx = self._arg_by(args, vals, 'MX', 2)
-            return tm.min_(tm.max_(x, mn), mx)
+            return tm.min_(tm.max_(arg(1), arg(0)), arg(2))
         if name == 'ABS':
             x = vals[0]
             return tm.ite(tm.lt(x, tm.const(0, x.sort)), tm.neg(x), x)
         if name == 'MUX':
-            k = self._arg_by(args, vals, 'K', 0)
-            ins = vals[1:]
+            k, ins = vals[0], vals[1:]
             out = ins[-1]
             for i in range(len(ins) - 2, -1, -1):
                 a, b = tm.unify(ins[i], out, arith=True)
@@ -709,13 +955,12 @@ class Executor:
             if s is not None:
                 x = vals[0]
                 if x.sort.is_float and s.is_int and src != 'TRUNC':
-                    # REAL_TO_INT rounds to the nearest integer (halves away
-                    # from zero); a REAL is widened first, so that x +- 0.5
-                    # is exact (in single precision 8388609.0 + 0.5 rounds up)
-                    if x.sort == F32:
-                        x = tm.cast(x, F64)
-                    half = tm.const(0.5, x.sort)
-                    x = tm.ite(tm.lt(x, tm.const(0, x.sort)), tm.sub(x, half), tm.add(x, half))
+                    # as matiec (OpenPLC): to the nearest integer, a half to
+                    # the even one, and a negative number to 0 in an unsigned type
+                    x = tm.rint(x)
+                    if not s.signed:
+                        zero = tm.const(0, x.sort)
+                        x = tm.ite(tm.lt(x, zero), zero, x)
                 return tm.cast(x, s)
         if name.startswith('TRUNC_'):
             s = iec_sort(name[6:])
@@ -727,16 +972,6 @@ class Executor:
         self.warn('unknown function %s modelled as a free value' % name)
         return self.nondet(vals[0].sort if vals else I32)
 
-    def _arg_by(self, args, vals, name, pos):
-        i = 0
-        for a in args:
-            if a.output or (a.name and a.name.upper() == 'EN'):
-                continue
-            if a.name is not None and a.name.upper() == name:
-                return vals[i]
-            i += 1
-        return vals[pos] if pos < len(vals) else self.tm.false
-
     def call_function(self, pou, args, frame, g, en):
         tm = self.tm
         self.call_counter += 1
@@ -744,10 +979,15 @@ class Executor:
             raise RecursionError('function call limit exceeded')
         prefix = '%s.%s#%d' % (frame.prefix, pou.name.upper(), self.call_counter)
         names = {v.name.upper(): '%s.%s' % (prefix, v.name.upper()) for v in pou.vars}
+        shared = {v.name.upper(): self.global_keys[v.name.upper()] for v in pou.vars
+                  if v.klass in (A.EXTERNAL, A.GLOBAL) and v.name.upper() in self.global_keys}
+        names.update(shared)
         rkey = '%s.%s' % (prefix, pou.name.upper())
         names[pou.name.upper()] = rkey
         created = []
-        for v in pou.vars:
+        for v in _in_order(pou.vars):
+            if v.name.upper() in shared:
+                continue
             key = names[v.name.upper()]
             sort = iec_sort((v.type or '').upper())
             if sort is None:
@@ -779,8 +1019,14 @@ class Executor:
             elif a.name.upper() in names:
                 k = names[a.name.upper()]
                 self.env[k] = tm.cast(self.ev(a.value, frame, g), self.sorts[k])
-        fr = Frame(pou, prefix, names, tm)
+        self._by_reference(pou, args, frame, names)
+        self.calls_here += 1
+        path = '%s/%d' % (self.site, self.calls_here) if self.calls_here > 1 else self.site
+        fr = Frame(pou, prefix, names, tm,
+                   '@' + path if frame.path or self._calls(pou.name) > 1 else '')
+        pending, self.dz = self.dz, []      # errors of the caller, not of the code called
         self.exec_block(pou.body, fr, tm.and_(g, en))
+        self.dz = pending + self.dz
         result = self.env[rkey]
         for a in args:
             if a.output and a.name and a.name.upper() != 'ENO' and a.name.upper() in names:
@@ -812,8 +1058,7 @@ class Executor:
         en = self.to_bool(self.ev(en_e, frame, g)) if en_e is not None else tm.true
         gcall = tm.and_(g, en)
         if std is not None:
-            inputs = [m for m in STD_FB_MEMBERS[std] if m not in ('Q', 'ET', 'CV', 'Q1', 'QU',
-                                                                  'QD', 'CDT', 'BUSY')]
+            inputs = std_inputs(std)
         else:
             inputs = [v.name.upper() for v in user.vars if v.klass in (A.INPUT, A.INOUT)]
         aliases = FB_INPUT_ALIASES.get(std, {})
@@ -842,7 +1087,22 @@ class Executor:
             self.std_fb(std, key, gcall)
         else:
             names = self.frame_names[key]
-            self.exec_block(user.body, Frame(user, key, names, tm), gcall)
+            for v in user.vars:             # the temporaries start anew at every call
+                if v.klass == A.TEMP:
+                    k = names[v.name.upper()]
+                    for m in [k] if k in self.sorts else self._members(k):
+                        if self.kinds[m] == 'temp':
+                            self.write(m, self.inits[m], gcall)
+            names = dict(names)
+            shared = self._by_reference(user, stmt.args, frame, names)
+            path = '@' + self.site if frame.path or user.name.upper() in self.passed \
+                or self._calls(stmt.name) > 1 else ''
+            self.exec_block(user.body, Frame(user, key, names, tm, path), gcall)
+            for formal, actual in shared:
+                if formal in self.sorts:
+                    self.write(formal, self.env[actual], gcall)
+                else:
+                    self._copy_instance(actual, formal, gcall, stmt.name)
             self._copy_back(user, stmt.args, frame,
                             lambda m: self.env['%s.%s' % (key, m)], g, key)
         for a in stmt.args:
@@ -852,6 +1112,64 @@ class Executor:
                     v = self.env[mk]
                     self.write_var(frame, a.value, tm.not_(v) if a.negated else v, g)
         return gcall
+
+    def _by_reference(self, pou, args, frame, names):
+        """Changes ``names``, the keys of the variables of ``pou``, for a call:
+        a VAR_IN_OUT parameter is another name of the variable that it gets
+        (the code can also reach it as a global one, by its address, through
+        its block or as another parameter). A value of another type is
+        copied, and copied back at the end. An element of an array or a member
+        of a structure is not modelled: if two parameters get it, they are one
+        variable. With ``a[k]`` (or ``p^``) twice and a function in the
+        arguments, which may change ``k``, this is not known: they are two, and
+        the program is not BENIGN. Returns ``[(parameter, variable)]``."""
+        out, elements = [], {}
+        # (in the text: ``a[f(k)].m`` is one name for the parser)
+        calls = any(not self._is_standard(f) for a in args for f in re.findall(r'([\w.]+)\(', str(a.value)))
+        for param, value in A.in_out_arguments(pou, args):
+            name, formal = param.name.upper(), names[param.name.upper()]
+            actual = self.resolve(frame, value.name) if isinstance(value, A.Var) else None
+            if actual is None and isinstance(value, A.Var) and value.name.startswith('%'):
+                actual = next((k for (_, k), same in self.addresses.find(direct_variable(value.name))
+                               if same and k in self.sorts and self.sorts[k] == self.sorts.get(formal)), None)
+            if isinstance(value, (A.Var, A.Index)) and actual not in self.sorts \
+                    and not self._is_instance(actual):
+                element = str(value).upper()
+                actual = elements.setdefault(element, formal)
+                if actual != formal and calls and re.search(r'\[[^]]*[A-Z_]|\^', element):
+                    self.warn(A.Omitted('%s gets %s twice, and a function in the arguments may change '
+                                        'which variable it is' % (pou.name, value)))
+                    actual = None
+            if actual is None:
+                continue
+            types = getattr(self, 'std_types', {})
+            blocks = {p: fb.name for p, fb in self.instances}
+            if actual in self.sorts and self.sorts[actual] == self.sorts.get(formal) or (
+                    self._is_instance(actual) and self._is_instance(formal)
+                    and types.get(actual) == types.get(formal)
+                    and blocks.get(actual) == blocks.get(formal)):
+                names[name] = actual
+                out.append((formal, actual))
+        return out
+
+    def _is_standard(self, function):
+        """Whether ``function`` only computes a value, as ``ABS`` and
+        ``INT_TO_REAL``."""
+        name = function.upper()
+        source, _, target = name.rpartition('TO_')
+        return self.program.pou(name) is None and (
+            name in STANDARD_FUNCTIONS or target in ELEMENTARY_TYPES
+            and (not source or source.endswith('_') and source[:-1] in ELEMENTARY_TYPES))
+
+    def _calls(self, name):
+        """How many calls of ``name`` (a function or an instance) the program
+        has; a member of another instance counts as many."""
+        if not self.calls_of:
+            for p in self.program.pous:
+                for n in A.called_names(p):
+                    n = A.plain_name(n).upper().split('.')[-1]
+                    self.calls_of[n] = self.calls_of.get(n, 0) + 1
+        return self.calls_of.get(A.plain_name(name).upper().split('.')[-1], 0)
 
     def _is_instance(self, key):
         """Whether ``key`` is a function block instance (its members have
@@ -866,7 +1184,7 @@ class Executor:
     def _copy_instance(self, src, dst, g, where):
         """A function block instance passed to a POU: all its members."""
         if src is None or dst is None:
-            self.warn('a function block passed to %s is not declared in the file: its members '
+            self.warn('the function block given to %s is not declared in the file: its members '
                       'can hold any value' % where)
             for k in [k for k in self.sorts if dst is not None and k.startswith(dst + '.')]:
                 self._free(k, g)
@@ -1028,18 +1346,33 @@ class Executor:
             self.exec_stmt(s, frame, ga)
 
     def exec_stmt(self, s, frame, g):
-        # code location of the statement (function call numbers left out),
         # restored afterwards for the rest of the enclosing statement
-        saved = self.site
-        self.site = '%s:%d' % (re.sub(r'#\d+', '', frame.prefix), s.line)
+        saved = self.site, self.calls_here
+        self.site, self.calls_here = self._site(s, frame), 0
         try:
             self._exec_stmt(s, frame, g)
         finally:
-            self.site = saved
+            self.site, self.calls_here = saved
+
+    def _site(self, s, frame):
+        """The code location of a statement (function call numbers left out):
+        a simulation, that skips the branches not taken, must give the same
+        one. Statements on the same line are numbered."""
+        known = self.ordinals.get(id(frame.pou))
+        if known is None:
+            known, lines = self.ordinals.setdefault(id(frame.pou), {}), {}
+            for x in A.walk_stmts(frame.pou.body):
+                known[id(x)] = lines[x.line] = lines.get(x.line, 0) + 1
+        n = known.get(id(s), 1)
+        return '%s:%d%s%s' % (re.sub(r'#\d+', '', frame.prefix), s.line,
+                              ';%d' % n if n > 1 else '', frame.path)
 
     def _exec_stmt(self, s, frame, g):
         tm = self.tm
-        if isinstance(s, A.Assign):
+        if isinstance(s, A.Assign) and self._actual_instance(frame, s.target) is not None:
+            self._copy_instance(self._actual_instance(frame, s.value),
+                                self._actual_instance(frame, s.target), g, s.target.name)
+        elif isinstance(s, A.Assign):
             v = self.ev(s.value, frame, g)
             abort = self.flush_exceptions(frame, g, s.line)
             ge = tm.and_(g, tm.not_(abort))
@@ -1221,8 +1554,9 @@ class Executor:
                 st['result'] = result
 
 
-def build_transition_system(program, unroll=4, roots=None, faults='environment'):
-    ex = Executor(program, unroll=unroll, roots=roots, faults=faults)
+def build_transition_system(program, unroll=4, roots=None, faults='environment',
+                            memory='environment'):
+    ex = Executor(program, unroll=unroll, roots=roots, faults=faults, memory=memory)
     ts = ex.build()
     ts.executor = ex
     return ts
@@ -1251,7 +1585,7 @@ def simulate(program, steps, init_state=None, max_iter=100000, roots=None, fault
     for inputs in steps:
         ex.ts.exceptions, ex.ts.faults = {}, {}
         ex.start_scan(state_values=state, input_values=inputs)
-        start = {k: ex.env[k].val for k in ex.env if ex.kinds.get(k) == 'state'}
+        start = {k: ex.env[k].val for k in ex.env if ex.kinds.get(k) in KEPT}
         ex.run_scan()
         values = {k: t.val for k, t in ex.env.items() if t.is_const}
         hang = bool(ex.hang.term.is_const and ex.hang.term.val)
@@ -1261,7 +1595,7 @@ def simulate(program, steps, init_state=None, max_iter=100000, roots=None, fault
                                   loops=dict(ex.loop_stats), exceptions=exc, faults=flt))
         if hang:
             break
-        state = {k: values[k] for k in values if ex.kinds.get(k) == 'state'}
+        state = {k: values[k] for k in values if ex.kinds.get(k) in KEPT}
     return results
 
 

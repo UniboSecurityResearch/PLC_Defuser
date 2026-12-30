@@ -170,7 +170,8 @@ The commands:
 * `st` prints the Structured Text translation of a PLCopen XML project.
 
 A program that could be read only in part (a body in Instruction List, a
-statement that is not ST ...) is never reported as benign: if no bomb is found
+statement that is not ST, C code in a pragma, an action that its POU does not
+use ...) is never reported as benign: if no bomb is found
 in the rest, the verdict is inconclusive and names what is missing.
 
 Exit status: 0 benign (`--mode static`: no suspicious trigger), 2 ladder
@@ -220,10 +221,11 @@ that the translation already shows to exit.
 | Option | Meaning |
 |--------|---------|
 | `--mode static\|guided\|standalone` (`analyze`) | `static`: Trigger Detector only. `guided` (default): PLC-Defuser, static guidance then model checking of the suspicious blocks (DoS targets). `standalone`: model checking of the whole program, every loop and every requirement, without static guidance (the baseline of Table 3). `evaluate --standalone` runs guided and standalone. |
-| `--scope pou\|program` | guided mode: each POU containing a suspicious trigger modelled on its own with unconstrained inputs (default), or inside the calling configuration |
+| `--scope pou\|program` | guided mode: each POU containing a suspicious trigger modelled on its own with unconstrained inputs (default), or inside the calling configuration (if the file has a PROGRAM) |
 | `--standalone-scope program\|pou` | standalone mode: the whole configuration as one model (default), or each POU containing a loop on its own |
 | `--spec` | functional requirements, checked by the standalone verification (guided verification checks only the suspicious blocks). `benign`: the rung invariants of the benign version of each dataset sample (the sample itself if it is legitimate, its counterpart under `legitimate/` if it is malicious). A legitimate program (`plc.xml`, `.st` or sample directory): its rung invariants. `swat`: the twelve requirements of Section 5.5 and Appendix C. Or a JSON file. Without `--spec` the only targets are the DoS conditions (non-terminating loops). |
 | `--fault-model environment\|code` | whether a `__TRY` body can be aborted by a runtime fault at any scan (default), or only by the exceptions the code raises (integer division by zero, floating point overflow) |
+| `--memory-model environment\|program` | whether an external client (Modbus, HMI) can overwrite at any scan the `%M` memory that the program writes (default), or only the program does (see [formal-verification.md](formal-verification.md#model)) |
 | `--backend intrepyd\|z3` | model checker: Intrepid (default) or Z3 |
 | `--intrepyd-engine portfolio\|br\|bmc` | Intrepid's Backward Reachability, its BMC, or both in parallel (default: the first conclusive answer wins) |
 | `--intrepyd-timeout` | seconds per Intrepid query (default 20; 0 = none). A query without a conclusive answer is inconclusive; the warning gives each engine's reason. |

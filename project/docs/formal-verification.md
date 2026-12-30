@@ -6,18 +6,72 @@ A scan cycle of the configuration (or of a single POU) becomes a transition
 system (`formal/symexec.py`):
 
 * **state variables**: the variables persisting across scans (program locals
-  and outputs, FB instance members, globals);
-* **inputs**: program `VAR_INPUT`, `%I`/`%M` locations, the time elapsed since
-  the previous scan (`__DT`, a TIME: any non-negative value, which
-  over-approximates every real scheduling) and the nondeterministic runtime
-  faults. When a POU is modelled on its own, the globals that the rest of
-  the program writes are inputs too;
+  and outputs, FB instance members, globals), with their initial values,
+  those given to an FB instance included (`t1 : TON := (PT := T#5s)`);
+* **inputs**: program `VAR_INPUT` without an address, `%I` locations in any POU, the `%M` and
+  `%Q` locations that the program never writes (a POU that never runs does
+  not count), the globals that the file does not declare (with a warning), the
+  time elapsed since the previous scan (`__DT`, a TIME: any non-negative
+  value, which over-approximates every real scheduling) and the
+  nondeterministic runtime faults;
+* **memory**: a `%M` location that the program writes keeps its value, but an
+  external client can overwrite it (OpenPLC exposes `%MW`, `%MD` and `%ML` as
+  Modbus holding registers). With `--memory-model environment` (default) it
+  can hold any value at the start of every scan, and a warning names the
+  locations that the program also reads; with `--memory-model program` it is
+  a state variable. A written `%Q` location is a state variable;
+* **temporaries**: `VAR_TEMP` variables, the FB instances among them
+  included, start from their initial value at every scan in a program, at
+  every call in a function block (a variable with an address inside them does
+  not: it is the memory at that address);
 * **transition**: the body is symbolically executed with guards (an
   assignment becomes `x' = ite(guard, e, x)`), so no state is duplicated.
   `EXIT`, `CONTINUE`, `RETURN` and exceptions are flags folded into the
   guards of the statements that follow. Function blocks are flattened per
-  instance and functions inlined; `VAR_IN_OUT` parameters are copied back to
-  the caller.
+  instance and functions inlined. A `VAR_IN_OUT` parameter is another name of
+  the variable that it gets; if the types differ, the value is copied in and
+  back. The elements of an array and the members of a structure are not
+  modelled: they give any value, and what is written to them is lost, with a
+  warning. (`f(p := a[1], q := a[1])` still gives `f` one variable;
+  `f(p := a[i], q := a[j])` gives it two. If `a[i]` is given twice and an
+  argument also calls a function that is not a standard one, that function may
+  change `i`: `f` gets two variables, and the verdict cannot be `BENIGN`.)
+  Blocks that hold a block of their own type are not modelled: the verification
+  stops with a `RecursionError`.
+
+**Variables at the same address.** A write to a located variable changes the
+others at its address: a variable with the same address and type gets the same
+value, one of another type or that only shares some bytes can hold any value.
+If they have different initial values, they can hold any value at every scan.
+Both cases give a warning if the location is a state variable. The others have
+any value anyway, and no warning: two of them that only share some bytes are
+not tied to each other in the model, which can give false alarms. An array
+covers the memory of all its elements. An address can also be used as a
+variable (`%QW0 := 5`): the variables declared at it get the value, but reading
+it gives any value, with a warning. `AT %Q*` is an address of its own. `%M` is
+one memory, with the byte numbers of CODESYS (`%MW1` holds `%MX2.0` and is half
+of `%MD0`). The sizes of `%Q` are separate memories (`%QW0` does not hold
+`%QX0.0`), as in OpenPLC: when a program reads an output that shares bytes with
+a written one of another size, a warning says that the value is not exact for a
+PLC with a single output memory.
+
+**Code outside the model.** When a POU is modelled on its own, the rest of the
+program also runs: the globals, the block instances and the addresses that
+other POUs, or other instances of the same block, write or call are inputs.
+What runs is what the programs of the configuration call, directly or not; in a
+file without a PROGRAM, every POU, and any number of instances of a block. The
+block starts with the initial values that its instances get in the program;
+when they differ, the input `__INSTANCE` chooses one of them in the first scan.
+The `VAR_IN_OUT` parameters of the block are different variables in its own
+model. If a program that runs gives it one variable under two names (to two of
+them, or a global or an address that its code also uses, or a variable of the
+block itself) and the block reaches a loop, the result is inconclusive instead
+of benign, also without a trigger; the standalone verification of a file with a
+PROGRAM gives the answer. The calls
+of a block in an array (`pumps[2]()`) are not in the model: they are reported
+as code left out (see [usage.md](usage.md)). Only one instance of a PROGRAM is
+modelled, even if the configuration has several: what it writes to globals and
+addresses can then hold any value at every scan, with a warning.
 
 Semantics are bit-precise for the modelled constructs. IEC integer types are
 bit-vectors with wrap-around; integer `/` truncates toward zero, `MOD` takes
@@ -25,9 +79,17 @@ the sign of the dividend, and `x / 0 = x MOD 0 = 0`. REAL/LREAL are IEEE
 floats; an untyped literal takes the type of the other operand. Bitwise
 operators on integers, array accesses, `**`, the transcendental functions
 (`SQRT`, `LN`, `SIN`, ...) and unknown functions are free values, with a
-warning. Standard functions (ADD … MUX, conversions: `REAL_TO_INT` rounds
-half away from zero) and function blocks are modelled explicitly:
+warning. Standard functions (ADD … MUX, conversions) and function blocks are
+modelled explicitly:
 
+* named arguments can be in any order (`SUB(IN2 := 3, IN1 := 10)` is 7); an
+  input that is left out (`GT(IN1 := x)`) is 0, with a warning;
+* numeric conversions follow matiec: `REAL_TO_INT` rounds to the nearest
+  integer, a half to the even one (`REAL_TO_INT(2.5)` is 2), a negative number
+  becomes 0 in an unsigned type, and a value that does not fit in a smaller
+  type wraps around. `TRUNC` drops the fraction. A TIME is converted from and
+  to milliseconds, as in CODESYS (`INT_TO_TIME(5)` is 5 ms; matiec takes
+  seconds);
 * TON/TOF/TP measure the time elapsed since their previous call, as
   OpenPLC's runtime clock, which advances once per scan; TONR is modelled
   as TON, with a warning;
@@ -36,8 +98,10 @@ half away from zero) and function blocks are modelled explicitly:
 
 Inside `__TRY`, an integer division by zero or a floating point
 overflow/invalid result raises the exception and diverts control to
-`__CATCH`. Nondeterministic choices are named by their code location (POU
-instance, line, loop iteration), so the concrete replay of a trace, which
+`__CATCH`. An error in the argument of a function belongs to the caller.
+Nondeterministic choices are named by their code location (POU instance, line,
+statement in the line, loop iteration, and the site of the call for code that is
+called from more than one place), so the concrete replay of a trace, which
 skips the branches not taken, reads the same values as the model.
 
 ## Targets
@@ -188,8 +252,8 @@ none proves the target, the answer is UNKNOWN. Every query uses Z3's
 QF_BVFP solver; models with REAL variables get a fresh solver per query
 (push/pop switches Z3 to its incremental core, which is several times
 slower on floating point), the others are solved incrementally. SMT-LIB
-leaves the conversion of an out-of-range float to an integer unspecified, so
-there Z3 may choose any value.
+leaves the conversion of a float that does not fit in 64 bits to an integer
+unspecified, so there Z3 may choose any value.
 
 Both back ends check the same transition system.
 

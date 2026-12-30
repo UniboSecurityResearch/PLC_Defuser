@@ -48,7 +48,7 @@ def analyze(path, mode=GUIDED, spec=None, backend='intrepyd', prefer='xml', cate
             unroll=4, depth=10, scope='pou', check_faults=False, timeout_ms=None,
             max_iter=100000, program=None, faults='environment', intrepyd_timeout=20.0,
             intrepyd_engine='portfolio', ld_order='rung', standalone_scope='program',
-            z3_fallback=False, targets='auto'):
+            z3_fallback=False, targets='auto', memory='environment'):
     """Analyses a PLC program (``.st`` file, PLCopen ``.xml`` project or
     dataset sample directory).
 
@@ -68,6 +68,10 @@ def analyze(path, mode=GUIDED, spec=None, backend='intrepyd', prefer='xml', cate
     ``targets`` is ``decide`` (stop once a bomb is confirmed), ``all`` (check
     every target) or ``auto`` (``decide`` in guided mode, ``all`` in
     standalone mode).
+
+    ``memory`` tells who can write the ``%M`` memory that the program writes:
+    ``environment`` (also an external client, at any scan) or ``program``
+    (the program only).
 
     ``spec='benign'`` extracts the requirements from the benign version of
     the sample (:func:`plc_defuser.evaluate.benign_version`)."""
@@ -100,7 +104,7 @@ def analyze(path, mode=GUIDED, spec=None, backend='intrepyd', prefer='xml', cate
                      intrepyd_timeout=intrepyd_timeout, intrepyd_engine=intrepyd_engine,
                      timeout_ms=timeout_ms, max_iter=max_iter,
                      standalone_scope=standalone_scope, z3_fallback=z3_fallback,
-                     targets=targets)
+                     targets=targets, memory=memory)
         timings['formal'] = ver.time
         verdict = ver.verdict
         if spec_ignored:

@@ -67,6 +67,10 @@ def _formal_opts(p):
     p.add_argument('--fault-model', choices=['environment', 'code'], default='environment',
                    help='exceptions caught by __TRY: raised by the code or by runtime faults '
                         '(environment, default) or by the code only')
+    p.add_argument('--memory-model', choices=['environment', 'program'], default='environment',
+                   help='%%M memory that the program writes: an external client (Modbus, HMI) '
+                        'can overwrite it at any scan (environment, default), or it keeps the '
+                        'value that the program writes (program)')
     p.add_argument('--timeout', type=float, help='Z3 timeout per query (seconds)')
     p.add_argument('--intrepyd-engine', choices=['portfolio', 'br', 'bmc'], default='portfolio',
                    help='Intrepid engine: Backward Reachability (br), BMC, or both '
@@ -106,6 +110,7 @@ def _formal_kwargs(a):
     return dict(spec=spec, backend=a.backend, scope=a.scope,
                 standalone_scope=a.standalone_scope, unroll=a.unroll,
                 depth=a.depth, check_faults=a.div_zero, categories=cats, faults=a.fault_model,
+                memory=a.memory_model,
                 intrepyd_timeout=a.intrepyd_timeout or None, intrepyd_engine=a.intrepyd_engine,
                 z3_fallback=a.z3_fallback, targets=a.targets or 'auto',
                 timeout_ms=None if a.timeout is None else int(a.timeout * 1000))

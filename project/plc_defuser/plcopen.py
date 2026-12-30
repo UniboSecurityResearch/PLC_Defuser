@@ -5,7 +5,8 @@ The CFG builder takes as input a PLC program in the PLCopen XML
 exchange format produced by OpenPLC Editor. This module converts such a
 project into an equivalent Structured Text compilation unit:
 
-* ST bodies are copied verbatim;
+* ST bodies are copied verbatim, with the actions of the POU after them
+  (``ACTION``); the parser puts the code of an action where it is called;
 * LD (and FBD) bodies are translated into ST following the same strategy as
   the Beremiz/OpenPLC code generator: contacts in series become ``AND``,
   parallel branches become ``OR``, functions are evaluated into ``_TMP_``
@@ -16,7 +17,12 @@ project into an equivalent Structured Text compilation unit:
   OpenPLC-generated ST, see ``LD_ORDERS``);
 * SFC bodies are written as the textual form of the chart (``STEP``,
   ``TRANSITION``, ``ACTION``), as OpenPLC Editor does; the ST parser replaces
-  it with the statements that execute one scan of it.
+  it with the statements that execute one scan of it;
+* the data types of the project are written in a ``TYPE`` section, and the
+  initial values of structures and arrays as in ST.
+
+What is not translated (IL bodies, code in ``<addData>``, elements that are
+not known) is reported.
 
 Working on a single ST representation lets the static analysis and the formal
 model share the same front-end, whatever the original language of each POU.
@@ -27,7 +33,9 @@ import xml.etree.ElementTree as ET
 from functools import cmp_to_key
 
 from .st import ast as A
+from .st.lexer import blank, left_open
 from .st.parser import parse_expression, ParseError
+from .stdlib import FUNCTION_INPUTS, ordered_inputs
 
 NAMESPACES = ['http://www.plcopen.org/xml/tc6_0201',
               'http://www.plcopen.org/xml/tc6_0200',
@@ -55,8 +63,7 @@ COMPARISON_FUNCTIONS = {'GT', 'GE', 'EQ', 'LE', 'LT', 'NE'}
 LD_ORDERS = ('rung', 'openplc')
 BOOL_FUNCTIONS = {'AND', 'OR', 'XOR', 'NOT'}       # BOOL, or bitwise on ANY_BIT inputs
 SELECTORS = {'SEL': 'G', 'MUX': 'K'}               # the selector does not give the type
-# formal names of the inputs of the standard functions that are not IN / IN1, IN2, ...
-INPUT_NAMES = {'SEL': ('G', 'IN0', 'IN1'), 'LIMIT': ('MN', 'IN', 'MX')}
+LANGUAGES = ('IL', 'ST', 'FBD', 'LD', 'SFC')
 
 
 class PLCopenError(ValueError):
@@ -78,16 +85,85 @@ def _detect_ns(root):
     return _NS(NAMESPACES[0])
 
 
+def _true(value):
+    """Whether an attribute of the XML type ``boolean`` is true."""
+    return value in ('true', '1')
+
+
+def _number(text):
+    try:
+        return float((text or '0').replace(',', '.'))
+    except ValueError:
+        return 0.0
+
+
+def _language(holder, ns, where='', warnings=None):
+    """``(tag, element)`` of the code in the ``<body>`` elements of a POU, an
+    action or a transition; ``(None, None)`` when it has none."""
+    return _body_language(holder.findall(ns('body')) if holder is not None else [], where, warnings)
+
+
+def _body_language(bodies, where, warnings):
+    found, others = [], []
+    for body in bodies:
+        here = [(el.tag.split('}')[-1], el) for el in body]
+        code = [x for x in here if x[0] in LANGUAGES]
+        found += code
+        # a language of the editor, that can be in the addData only
+        others += [] if code else [x for x in here if x[0] != 'documentation']
+    if len(found) > 1 and warnings is not None:
+        warnings.append(A.Omitted('%s: only the first of its %d bodies is in the model'
+                                  % (where, len(found))))
+    others.sort(key=lambda x: x[0] == 'addData')
+    return (found or others or [(None, None)])[0]
+
+
+def _code_of_the_editor(pou, ns, warnings):
+    """Reports the code in the ``<addData>`` of a POU, where the editors write
+    what the format does not have (methods, properties, ST in a block ...)."""
+    todo = [(el, None, False) for el in reversed(pou)]
+    while todo:
+        el, name, inside = todo.pop()
+        tag = el.tag.split('}')[-1]
+        if el.tag == ns('pou'):                         # it is read like the others
+            continue
+        lost = None
+        if inside and tag in LANGUAGES + ('CFC', 'STCode') and (len(el) or _text_of(el).strip()):
+            lost = 'the code %sin an addData' % ('of %s ' % name if name else '')
+        elif inside and tag == 'Extends' and _text_of(el).strip():
+            lost = 'what it has from %s, which it extends,' % _text_of(el).strip()
+        if lost:
+            msg = '%s: %s is not in the model' % (pou.get('name'), lost)
+            if msg not in warnings:
+                warnings.append(A.Omitted(msg))
+            continue
+        if tag != 'data':
+            name = el.get('name') or el.get('instanceName') or el.get('typeName') or name
+        todo += [(x, name, inside or tag == 'addData') for x in reversed(el)]
+
+
 def _type_to_st(type_elem, ns):
-    """Converts a PLCopen ``<type>`` element into an ST type name."""
+    """Converts a PLCopen ``<type>`` or ``<baseType>`` element into the ST
+    text of the type."""
     if type_elem is None or len(type_elem) == 0:
         return 'BOOL'
     t = type_elem[0]
     tag = t.tag.split('}')[-1]
     if tag == 'derived':
-        return t.get('name')
+        return t.get('name') or '__UNNAMED_TYPE'
     if tag in ('string', 'wstring'):
-        return tag.upper()
+        return tag.upper() + ('[%s]' % t.get('length') if t.get('length') else '')
+    if tag in ('subrangeSigned', 'subrangeUnsigned'):
+        r = t.find(ns('range'))
+        base = _type_to_st(t.find(ns('baseType')), ns)
+        return base if r is None else '%s (%s..%s)' % (base, r.get('lower'), r.get('upper'))
+    if tag == 'enum':
+        return '(%s)' % ', '.join(
+            (v.get('name') or '__UNNAMED_VALUE') + (' := %s' % v.get('value') if v.get('value') else '')
+            for v in t.iter(ns('value')))
+    if tag == 'struct':
+        return 'STRUCT\n%s\n    END_STRUCT' % '\n'.join(
+            '  ' + _var_decl_lines(v, ns)[0] for v in t.findall(ns('variable')))
     if tag == 'array':
         dims = ['%s..%s' % (d.get('lower'), d.get('upper')) for d in t.findall(ns('dimension'))]
         base = _type_to_st(t.find(ns('baseType')), ns)
@@ -97,13 +173,52 @@ def _type_to_st(type_elem, ns):
     return tag.upper()
 
 
-def _initial_value(var_elem, ns):
-    init = var_elem.find(ns('initialValue'))
-    if init is None:
-        return None
-    simple = init.find(ns('simpleValue'))
-    if simple is not None:
-        return simple.get('value')
+def _type_name(text):
+    """The type ``text`` without the limits of a subrange or of a string:
+    ``INT`` for ``INT (0..100)``, ``STRING`` for ``STRING[8]``."""
+    return re.sub(r'^(\w+)(?: \(.*\)|\[\w+\])$', r'\1', text, flags=re.S)
+
+
+def _initial_value(elem, ns, vtype=''):
+    """The ST text of the initial value of a variable or of a data type."""
+    return _value_to_st(elem.find(ns('initialValue')), ns, vtype)
+
+
+def _breaks_code(text):
+    """Whether the value ``text`` would change how the code after it is read."""
+    code, depth = blank(text + ';'), 0      # a comment // hides what follows
+    for c in code[:-1]:
+        depth += (c in '([') - (c in ')]')
+        if depth < 0 or c == ';':
+            return True
+    return depth != 0 or code[-1] != ';' or left_open(text) is not None
+
+
+def _value_to_st(holder, ns, vtype=''):
+    """The ST text of the value in ``holder``: ``5``, ``(PT := T#5s)`` for a
+    structure or a function block instance, ``[1, 3(0)]`` for an array. A
+    STRING without its quotes gets them, as in OpenPLC Editor, and so does a
+    member of a structure (its type is not known here) that ST cannot read."""
+    for v in (holder if holder is not None else []):
+        tag = v.tag.split('}')[-1]
+        if tag == 'simpleValue':
+            x, mark = v.get('value') or '', '"' if vtype.startswith('WSTRING') else "'"
+            quoted = len(x) > 1 and x[0] == x[-1] == mark
+            if _breaks_code(x) or not quoted and vtype.startswith(('STRING', 'WSTRING')):
+                x = re.sub(r'(\$.)|([$%s])' % mark, lambda m: m.group(1) or '$' + m.group(2),
+                           x[1:-1] if quoted else x)
+                x = mark + x.replace('\n', '$N') + mark
+            return x or None
+        if tag == 'structValue':
+            members = [(m.get('member'), _value_to_st(m, ns)) for m in v.findall(ns('value'))]
+            members = ['%s := %s' % (n, x) for n, x in members if n and x is not None]
+            return '(%s)' % ', '.join(members) if members else None
+        if tag == 'arrayValue':
+            items = []
+            for m in v.findall(ns('value')):
+                x, times = _value_to_st(m, ns, vtype.rpartition(' OF ')[2]), m.get('repetitionValue')
+                items.append('%s(%s)' % (times, x or '') if times and times != '1' else x or '')
+            return '[%s]' % ', '.join(items) if any(items) else None
     return None
 
 
@@ -123,29 +238,58 @@ def _text_of(elem):
     """Text content of an ``<ST>``/``<expression>`` element (xhtml or plain)."""
     if elem is None:
         return ''
-    parts = []
-    for node in elem.iter():
-        if node.text:
+    parts = [elem.text]
+    todo = [iter(elem)]
+    opened = []                             # the elements that are being read
+    while todo:
+        node = next(todo[-1], None)
+        if node is not None:
             parts.append(node.text)
-        if node is not elem and node.tail and node.tail.strip():
-            parts.append(node.tail)
-    return '\n'.join(parts)
+            opened.append(node)
+            todo.append(iter(node))
+        else:
+            todo.pop()
+            if opened:
+                tail = opened.pop().tail
+                parts.append(tail if tail and tail.strip() else None)
+    return '\n'.join(x for x in parts if x)
+
+
+def _code_text(elem, where, warnings):
+    """The text of an ST body. A comment or a pragma that is not closed ends
+    with it: it does not take away the code of the next bodies."""
+    text = _text_of(elem)
+    what, mark = left_open(text) or (None, '')
+    if mark:
+        warnings.append(A.Omitted('%s: a %s is not closed: the text after it is not read'
+                                  % (where, what)))
+    return text + mark
+
+
+# the elements of LD and FBD that write or call something, and the others
+LD_WRITERS = {'coil', 'outVariable', 'inOutVariable', 'block'}
+LD_ELEMENTS = {'leftPowerRail', 'rightPowerRail', 'contact', 'inVariable', 'connector',
+               'continuation', 'comment'}
+SFC_ELEMENTS = {'step', 'macroStep', 'jumpStep', 'transition', 'selectionDivergence',
+                'selectionConvergence', 'simultaneousDivergence', 'simultaneousConvergence',
+                'actionBlock', 'block'} | LD_ELEMENTS
 
 
 class LDConverter:
     """Translates the body of an LD/FBD POU into ST statements."""
 
     def __init__(self, pou_name, body, ns, var_types, pou_kinds, warnings, order='rung',
-                 members=None, params=None):
+                 members=None, params=None, scope=''):
         if order not in LD_ORDERS:
             raise ValueError('LD order must be one of %s' % ', '.join(LD_ORDERS))
         self.order_mode = order
+        self.scope = re.sub(r'\W', '_', '_%s_' % scope) if scope else ''
         self.pou_name = pou_name
         self.ns = ns
         self.var_types = var_types          # name(upper) -> type
         self.pou_kinds = pou_kinds          # user POU name(upper) -> (kind, return type)
         self.members = members or {}        # user POU name(upper) -> {member(upper): type}
-        self.params = params or {}          # user POU name(upper) -> (inputs, outputs), in order
+        self.params = params or {}          # see plcopen_to_st
         self.warnings = warnings
         self.elements = {}
         self.path = []                      # elements whose power is being computed
@@ -153,8 +297,12 @@ class LDConverter:
         for el in body:
             lid = el.get('localId')
             if lid is not None:
+                if lid in self.elements:
+                    self.lost('one of the elements with localId %s' % lid)
                 self.elements[lid] = el
                 self.order.append(el)
+            elif self.tag(el) not in ('addData', 'documentation', 'comment'):
+                self.lost('a %s without localId' % self.tag(el))
         self.generated = set()
         self.lines = []
         self.temps = []                     # (name, type)
@@ -164,11 +312,29 @@ class LDConverter:
     def tag(self, el):
         return el.tag.split('}')[-1]
 
+    def lost(self, what):
+        self.warnings.append(A.Omitted('%s: %s is not in the model' % (self.pou_name, what)))
+
+    def settings(self, el):
+        """Whether ``el`` only describes a network: its settings, its title or
+        its parallel branches, which the wires give too (CODESYS)."""
+        names = [(d.get('name') or '').rsplit('/', 1)[-1] for d in el.iter(self.ns('data'))]
+        kinds = [(x.text or '').strip() for x in el.iter() if x.tag.split('}')[-1] == 'ElementType']
+        return self.tag(el) == 'vendorElement' and bool(names) and all(
+            n in ('implementationattributes', 'ldparallelbranch') or n == 'fbdelementtype'
+            and kinds == ['networktitle'] for n in names)
+
+    def uid(self, el):
+        """The number of an element in the names of the hidden variables. The
+        numbers start again in every network: those of an action or of a
+        transition carry its name."""
+        return self.scope + el.get('localId')
+
     def pos(self, el):
         p = el.find(self.ns('position'))
         if p is None:
             return (0.0, 0.0)
-        return (float(p.get('y', 0)), float(p.get('x', 0)))
+        return (_number(p.get('y')), _number(p.get('x')))
 
     def parse(self, text):
         try:
@@ -184,10 +350,18 @@ class LDConverter:
         return cpi.findall(self.ns('connection'))
 
     # ------------------------------------------------------------ expressions
+    def pin_text(self, point):
+        """The variable or expression written on a pin itself, instead of an
+        element wired to it ('' if there is none)."""
+        e = point.find(self.ns('expression')) if point is not None else None
+        return _text_of(e).strip()
+
     def input_terms(self, cpi):
         """Expressions of the wires entering a connectionPointIn (one per
-        parallel branch; TRUE for the left power rail)."""
-        terms = []
+        parallel branch; TRUE for the left power rail), or the expression
+        written on the pin."""
+        text = self.pin_text(cpi)
+        terms = [self.parse(text)] if text else []
         conns = self.connections(cpi)
         # parallel branches are emitted top to bottom (as Beremiz does)
         conns = sorted(conns, key=lambda c: self.pos(self.elements[c.get('refLocalId')])
@@ -242,14 +416,15 @@ class LDConverter:
         if tag == 'leftPowerRail':
             return A.TRUE
         if tag == 'contact':
+            self.no_storage(el, 'contact %s' % ref)
             var = self.parse(_text_of(el.find(self.ns('variable'))))
             # normally open, normally closed (negated) or transition-sensing
             # (edge) contact; as in OpenPLC Editor (ExtractModifier), a
             # negated contact ignores the edge modifier
-            if el.get('negated') == 'true':
+            if _true(el.get('negated')):
                 term = A.UnOp('NOT', var)
             elif el.get('edge') in ('rising', 'falling'):
-                term = self.edge_detector(el.get('localId'), el.get('edge'), var)
+                term = self.edge_detector(self.uid(el), el.get('edge'), var)
             else:
                 term = var
             power = self.input_expr(el.find(self.ns('connectionPointIn')))
@@ -281,21 +456,28 @@ class LDConverter:
             negated = el.get('negatedOut' if tag == 'inOutVariable' else 'negated',
                              el.get('negated'))
             edge = el.get('edgeOut' if tag == 'inOutVariable' else 'edge', el.get('edge'))
-            if negated == 'true':
+            self.no_storage(el, 'variable %s' % e,
+                            'storageOut' if tag == 'inOutVariable' else 'storage')
+            if _true(negated):
                 return A.UnOp('NOT', e)
             if edge in ('rising', 'falling'):
-                return self.edge_detector(el.get('localId'), edge, e)
+                return self.edge_detector(self.uid(el), edge, e)
             return e
         if tag == 'block':
             self.gen_block(el)
+            if not el.get('instanceName') and param and param not in self.block_outputs(el):
+                self.lost('the wire from the pin %s of the function %s' % (param, el.get('typeName')))
             pin = self.output_pin(el, param)
             out = A.Var(self.block_output_name(el, pin))
-            mods = self.block_output_modifiers(el, pin)
-            if mods.get('negated') == 'true':
+            v = self.output_variable(el, pin)
+            if v is None:
+                return out
+            if _true(v.get('negated')):
                 return A.UnOp('NOT', out)
-            if mods.get('edge') in ('rising', 'falling'):
-                return self.edge_detector('%s_%s' % (el.get('localId'), pin),
-                                          mods['edge'], out)
+            if not self.pin_text(v.find(self.ns('connectionPointOut'))):
+                self.no_storage(v, 'output %s of block %s' % (pin, ref))
+            if v.get('edge') in ('rising', 'falling'):
+                return self.edge_detector('%s_%s' % (self.uid(el), pin), v.get('edge'), out)
             return out
         if tag in ('connector', 'continuation'):
             name = el.get('name')
@@ -305,6 +487,15 @@ class LDConverter:
             return None
         self.warnings.append(A.Omitted('%s: unsupported LD element %s' % (self.pou_name, tag)))
         return A.Var('__UNSUPPORTED_%s' % ref)
+
+    def no_storage(self, el, what, attribute='storage'):
+        """Reports a set or reset where nothing is written: the schema of
+        PLCopen allows it, but no document says what it does."""
+        storage = el.get(attribute)
+        if storage in ('set', 'reset'):
+            msg = '%s: %s ignored on the %s, which is only read' % (self.pou_name, storage, what)
+            if msg not in self.warnings:
+                self.warnings.append(A.Omitted(msg))
 
     def edge_detector(self, key, edge, clk):
         """Positive/negative transition-sensing contact, coil, variable or
@@ -350,14 +541,15 @@ class LDConverter:
         inst = el.get('instanceName')
         if inst:
             return '%s.%s' % (inst, param)
-        return '_TMP_%s%s_%s' % (el.get('typeName'), el.get('localId'), param)
+        return '_TMP_%s%s_%s' % (el.get('typeName'), self.uid(el), param)
 
-    def block_output_modifiers(self, el, param):
+    def output_variable(self, el, param):
+        """The ``<variable>`` element of the output pin ``param``."""
         ov = el.find(self.ns('outputVariables'))
         for v in (ov if ov is not None else []):
             if self.output_pin(el, v.get('formalParameter')) == param:
-                return {'negated': v.get('negated'), 'edge': v.get('edge')}
-        return {}
+                return v
+        return None
 
     def input_names(self, el):
         """Formal names of the input pins; those left without a name in the
@@ -367,7 +559,7 @@ class LDConverter:
         if all(names):
             return names
         tn = (el.get('typeName') or '').upper()
-        declared = self.params.get(tn, ((), ()))[0] or INPUT_NAMES.get(tn, ())
+        declared = self.params.get(tn, ((), ()))[0] or FUNCTION_INPUTS.get(tn, ())
         data = [i for i, n in enumerate(names) if n.upper() != 'EN']
         for k, i in enumerate(data):
             if not names[i]:
@@ -382,17 +574,24 @@ class LDConverter:
             e = self.input_expr(v.find(self.ns('connectionPointIn')))
             if e is None:
                 continue
-            if v.get('negated') == 'true':
+            self.no_storage(v, 'input %s of block %s' % (name, el.get('localId')))
+            if _true(v.get('negated')):
                 e = A.UnOp('NOT', e)
             elif v.get('edge') in ('rising', 'falling'):
                 # R_EDGE / F_EDGE input (e.g. CU of a counter)
-                e = self.edge_detector('%s_%s' % (el.get('localId'), name), v.get('edge'), e)
+                e = self.edge_detector('%s_%s' % (self.uid(el), name), v.get('edge'), e)
             args.append((name, e))
         iov = el.find(self.ns('inOutVariables'))
-        for v in (iov if iov is not None else []):
+        declared = self.params.get((el.get('typeName') or '').upper(), ((), (), ()))[2]
+        for i, v in enumerate(iov if iov is not None else []):
             e = self.input_expr(v.find(self.ns('connectionPointIn')))
             if e is not None:
-                args.append((v.get('formalParameter'), e))
+                if _true(v.get('negated')) or v.get('edge') in ('rising', 'falling') \
+                        or v.get('storage') in ('set', 'reset'):
+                    self.lost('the negation, edge, set or reset of an in-out pin of block %s'
+                              % el.get('localId'))
+                args.append((v.get('formalParameter')
+                             or (declared[i] if i < len(declared) else 'INOUT%d' % (i + 1)), e))
         return args
 
     def block_outputs(self, el):
@@ -409,6 +608,11 @@ class LDConverter:
 
     def destination_type(self, el, param):
         """Type of the variable that an output of a block is written to."""
+        pin = self.output_variable(el, param)
+        if pin is not None:
+            t = self.var_types.get(self.pin_text(pin.find(self.ns('connectionPointOut'))).upper())
+            if t:
+                return t
         lid = el.get('localId')
         for other in self.order:
             if self.tag(other) not in ('outVariable', 'inOutVariable', 'coil'):
@@ -460,19 +664,19 @@ class LDConverter:
             return
         self.generated.add(lid)
         args = self.block_inputs(el)
-        tname = el.get('typeName')
+        tname = el.get('typeName') or '__UNNAMED'
         inst = el.get('instanceName')
         arg_txt = ', '.join('%s := %s' % (n, e) for n, e in args)
         if inst:
             self.lines.append('  %s(%s);' % (inst, arg_txt))
+            self.write_pins(el)
             return
         outs = self.block_outputs(el)
         result = self.block_output_name(el, 'OUT')
-        declared = self.input_names(el)
         if 'EN' not in [n for n, _ in args] and 'ENO' not in outs \
-                and [n for n, _ in args] == declared:
+                and [n for n, _ in args] == self.input_names(el) and self.in_order(tname, args):
             # FBD style call without EN/ENO: positional arguments (formal ones
-            # when an input is unconnected, so that the others keep their place)
+            # when an input is unconnected or the pins are in another order)
             arg_txt = ', '.join(str(e) for _, e in args)
         out_bindings = []
         for o in outs:
@@ -484,18 +688,54 @@ class LDConverter:
         self._temp(result, self.infer_output_type(tname, 'OUT', args, el))
         all_args = ', '.join([a for a in [arg_txt] if a] + out_bindings)
         self.lines.append('  %s := %s(%s);' % (result, tname, all_args))
+        self.write_pins(el)
+
+    def in_order(self, function, args):
+        """Whether the pins ``(name, value)`` are in the order in which the
+        function declares its parameters."""
+        declared = self.params.get(function.upper(), ((), ()))[0]
+        if declared:
+            return [n.upper() for n, _ in args] == list(declared)
+        values = ordered_inputs(function, [A.Arg(n, e) for n, e in args])
+        return len(values) == len(args) and all(v is e for v, (_, e) in zip(values, args))
+
+    def write_pins(self, el):
+        """The variables written on the output pins of a block get their
+        values right after the call."""
+        for tag in ('outputVariables', 'inOutVariables'):
+            pins = el.find(self.ns(tag))
+            for v in (pins if pins is not None else []):
+                target = self.pin_text(v.find(self.ns('connectionPointOut')))
+                if not target:
+                    continue
+                if tag == 'inOutVariables':
+                    if not el.get('instanceName'):
+                        self.warnings.append(A.Omitted(
+                            '%s: variable %s on an in-out pin of the function %s not written'
+                            % (self.pou_name, target, el.get('typeName'))))
+                        continue
+                    pin = v.get('formalParameter')
+                    if not pin:
+                        self.lost('variable %s on a pin without a name' % target)
+                        continue
+                else:
+                    pin = self.output_pin(el, v.get('formalParameter'))
+                # ENO itself is written in any case
+                guard = None if pin.upper() == 'ENO' else self.eno_guard(el)
+                self.write_output(target, A.Var(self.block_output_name(el, pin)),
+                                  '%s_%s' % (self.uid(el), pin), v.get('negated'),
+                                  v.get('storage'), v.get('edge'), guard)
 
     def _temp(self, name, vtype):
         self.temps.append((name, vtype))
         self.temp_types[name.upper()] = vtype
 
     # ---------------------------------------------------------------- outputs
-    def eno_guard(self, conn):
+    def eno_guard(self, el):
         """As OpenPLC Editor (PLCGenerator.GetUsedEno) does, an output
         *variable* fed by a single block whose EN input is wired is only
         written when the block's ENO is TRUE (``IF _TMP_SUB39_ENO THEN
         real_value := _TMP_SUB39_OUT; END_IF;``). Coils are not guarded."""
-        el = self.elements.get(conn.get('refLocalId'))
         if el is None or self.tag(el) != 'block' or not self.en_connected(el):
             return None
         if not el.get('instanceName') and 'ENO' not in self.block_outputs(el):
@@ -506,7 +746,8 @@ class LDConverter:
         iv = el.find(self.ns('inputVariables'))
         for v in (iv if iv is not None else []):
             if v.get('formalParameter') == 'EN':
-                return bool(self.connections(v.find(self.ns('connectionPointIn'))))
+                point = v.find(self.ns('connectionPointIn'))
+                return bool(self.connections(point) or self.pin_text(point))
         return False
 
     def gen_output(self, el):
@@ -516,25 +757,29 @@ class LDConverter:
         if value is None:
             return
         conns = self.connections(cpi)
-        guard = self.eno_guard(conns[0]) if len(conns) == 1 and tag != 'coil' else None
+        guard = self.eno_guard(self.elements.get(conns[0].get('refLocalId'))) \
+            if len(conns) == 1 and tag != 'coil' else None
         if tag == 'coil':
             target = _text_of(el.find(self.ns('variable'))).strip()
         else:
             target = _text_of(el.find(self.ns('expression'))).strip()
-        # normal, negated, set, reset or transition-sensing coil or output
-        # variable (inOutVariable: negatedIn, storageIn, edgeIn); the
-        # modifiers are exclusive (IEC 61131-3), and when an XML file
-        # carries several, OpenPLC Editor applies the first of negated,
-        # storage, edge
+        # an inOutVariable has negatedIn, storageIn, edgeIn
         sfx = 'In' if tag == 'inOutVariable' else ''
-        negated = el.get('negated' + sfx, el.get('negated'))
-        storage = el.get('storage' + sfx, el.get('storage'))
-        edge = el.get('edge' + sfx, el.get('edge'))
-        if negated == 'true':
+        self.write_output(target, value, self.uid(el),
+                          el.get('negated' + sfx, el.get('negated')),
+                          el.get('storage' + sfx, el.get('storage')),
+                          el.get('edge' + sfx, el.get('edge')), guard)
+
+    def write_output(self, target, value, key, negated, storage, edge, guard):
+        """Writes ``value`` to a normal, negated, set, reset or
+        transition-sensing coil, output variable or variable on a pin. The
+        modifiers are exclusive (IEC 61131-3), and when an XML file carries
+        several, OpenPLC Editor applies the first of negated, storage, edge."""
+        if _true(negated):
             storage = None
             value = A.UnOp('NOT', value)
         elif storage not in ('set', 'reset') and edge in ('rising', 'falling'):
-            value = self.edge_detector(el.get('localId'), edge, value)
+            value = self.edge_detector(key, edge, value)
         if storage == 'set':
             stmt = 'IF %s THEN %s := TRUE; END_IF;' % (value, target)
         elif storage == 'reset':
@@ -556,7 +801,11 @@ class LDConverter:
                 self.warnings.append(A.Omitted(
                     '%s: LD/FBD %s elements are not translated: the networks after them run '
                     'unconditionally' % (self.pou_name, tag)))
-            exec_id = int(el.get('executionOrderId', '0') or 0)
+            elif tag not in LD_ELEMENTS | LD_WRITERS and not self.settings(el):
+                self.lost('the element %s %s' % (tag, el.get('localId')))
+            if tag != 'block' and self.pin_text(el.find(self.ns('connectionPointOut'))):
+                self.lost('the variable on the output of the %s %s' % (tag, el.get('localId')))
+            exec_id = _number(el.get('executionOrderId'))
             if tag in ('outVariable', 'inOutVariable', 'block') and exec_id > 0:
                 ordered.append((exec_id, el))       # explicit execution order (FBD)
             elif tag in ('outVariable', 'inOutVariable', 'coil'):
@@ -651,10 +900,17 @@ class SFCConverter:
         self.ns = ns
         self.network = network              # (elements of a network) -> LDConverter
         self.warnings = warnings
-        self.elements = {el.get('localId'): el for el in body if el.get('localId') is not None}
+        self.elements = {}
+        for el in body:
+            if el.get('localId') in self.elements:
+                self.warn('one of the elements with localId %s is not in the model' % el.get('localId'))
+            if el.get('localId') is not None:
+                self.elements[el.get('localId')] = el
         self.order = list(self.elements.values())
+        self.body = body
         self.temps = []
         self.lines = []
+        self.generated = set()              # the blocks that compute the conditions
         self.steps = {}                     # name in the XML -> name in the ST
         for el in self.order:
             if self.tag(el) == 'step':
@@ -734,25 +990,38 @@ class SFCConverter:
         """Statements and expression of a condition drawn as a network."""
         e = conv.input_expr(holder)
         self.temps += conv.temps
+        self.generated |= conv.generated
         return list(conv.lines), None if e is None else str(e)
 
     def condition(self, el):
+        pre, e = self.plain_condition(el)
+        cond = el.find(self.ns('condition'))
+        if e is not None and cond is not None and _true(cond.get('negated')):
+            e = 'NOT(%s)' % e
+        return pre, e
+
+    def plain_condition(self, el):
         cond = el.find(self.ns('condition'))
         content = cond[0] if cond is not None and len(cond) else None
         tag = self.tag(content) if content is not None else None
         if tag == 'inline':
-            return self.st_condition(content, el.get('localId'))
+            lang, node = _body_language([content], '%s, transition %s' % (
+                self.name, el.get('localId')), self.warnings)
+            if lang in ('ST', None) or lang not in LANGUAGES:
+                return self.st_condition(node if lang == 'ST' else content, el.get('localId'))
+            self.warn('condition of transition %s in %s not translated' % (el.get('localId'), lang))
+            return [], None
         if tag == 'reference':
             name = content.get('name') or ''
             for t in self.pou.findall('%s/%s' % (self.ns('transitions'), self.ns('transition'))):
                 if t.get('name') != name:
                     continue
-                body = t.find(self.ns('body'))
-                lang = body[0] if body is not None and len(body) else None
-                if lang is not None and self.tag(lang) == 'ST':
-                    return self.st_condition(body, name)
-                if lang is not None and self.tag(lang) in ('LD', 'FBD'):
-                    conv = self.network(lang)
+                tag, lang = _language(t, self.ns, '%s, transition %s' % (self.name, name),
+                                      self.warnings)
+                if tag == 'ST':
+                    return self.st_condition(lang, name)
+                if tag in ('LD', 'FBD'):
+                    conv = self.network(lang, name)
                     for out in conv.order:
                         node = out.find(self.ns('variable' if conv.tag(out) == 'coil'
                                                 else 'expression'))
@@ -760,8 +1029,8 @@ class SFCConverter:
                                 and _text_of(node).strip().upper() == name.upper():
                             pre, e = self.wired(conv, out.find(self.ns('connectionPointIn')))
                             if e is not None:
-                                return pre, ('NOT(%s)' % e if out.get('negated') == 'true' else e)
-                self.warn('condition of transition %s not translated' % name, str)
+                                return pre, ('NOT(%s)' % e if _true(out.get('negated')) else e)
+                self.warn('condition of transition %s not translated' % name)
                 return [], None
             return [], name or None                 # a Boolean variable
         holder = cond.find(self.ns('connectionPointIn')) if cond is not None else None
@@ -774,45 +1043,47 @@ class SFCConverter:
     def st_condition(self, node, name):
         """The condition of a transition in ST: an expression, or statements
         that end with ``:= expression;`` (or ``<transition> := ...``)."""
-        text = _text_of(node).strip().rstrip(';').rstrip()
-        pre, _, last = text.rpartition(';')
-        m = re.match(r'\s*(?:%s\s*)?:=\s*(.*)' % re.escape(name or ''), last, re.S | re.I)
+        text = _code_text(node, '%s, transition %s' % (self.name, name), self.warnings)
+        code = blank(text).rstrip()                 # the same without comments and texts
+        while code.endswith(';'):
+            code = code[:-1].rstrip()
+        start = code.rfind(';') + 1
+        m = re.match(r'\s*(?:%s\s*)?:=' % re.escape(name or ''), code[start:], re.I)
         if m:
-            last = m.group(1)
-        elif pre:
-            self.warn('condition of transition %s not translated' % name, str)
+            pre, last = text[:start], text[start + m.end():len(code)]
+        elif code[:start].strip(' \t\r\n;'):
+            self.warn('condition of transition %s not translated' % name)
             return [], None
-        return ([pre + ';'] if pre else []), last.strip() or None
+        else:
+            pre, last = '', text[start:len(code)]
+        return [pre] if pre.strip() else [], last.strip() if code[start:].strip() else None
 
     # --------------------------------------------------------------- actions
-    @staticmethod
-    def text_lines(node):
-        return [l for l in _text_of(node).splitlines() if l.strip()]
-
-    def action_body(self, name):
-        """Lines of the action ``name`` of the POU (None: it has none)."""
-        for a in self.pou.findall('%s/%s' % (self.ns('actions'), self.ns('action'))):
-            if (a.get('name') or '').upper() != name.upper():
-                continue
-            body = a.find(self.ns('body'))
-            lang = body[0] if body is not None and len(body) else None
-            tag = self.tag(lang) if lang is not None else 'ST'
-            if tag == 'ST':
-                return self.text_lines(lang)
-            if tag in ('LD', 'FBD'):
-                conv = self.network(lang)
-                lines, temps = conv.convert()
-                self.temps += temps
-                return lines
-            self.warn('%s bodies are not supported (action %s)' % (tag, name))
-            return []
-        return None
+    def inline_action(self, name, node):
+        """The lines of an action written in its action block."""
+        where = '%s, action %s' % (self.name, name)
+        tag, lang = _body_language([node], where, self.warnings)
+        if tag not in LANGUAGES:                        # the text itself (OpenPLC Editor)
+            tag, lang = 'ST', node
+        lines, temps = _body_lines(tag, lang, name, where, self.network, self.warnings)
+        self.temps += temps
+        return lines
 
     def convert(self):
-        actions = {}                        # name(upper) -> (name, lines)
+        actions = []                        # (name, lines) of those in the action blocks
         for el in self.order:
             if self.tag(el) == 'macroStep':
                 self.warn('macro steps are not supported')
+            elif self.tag(el) == 'actionBlock' and not any(
+                    self.tag(src) == 'step' for src in self.refs(el)):
+                self.warn('the action block %s has no step: it is not in the model'
+                          % el.get('localId'))
+        for el in self.body:
+            if self.tag(el) not in SFC_ELEMENTS | {'addData', 'documentation'}:
+                self.warn('the element %s %s is not in the model'
+                          % (self.tag(el), el.get('localId') or ''))
+            elif el.get('localId') is None and self.tag(el) in SFC_ELEMENTS - {'comment'}:
+                self.warn('a %s without localId is not in the model' % self.tag(el))
         blocks = {}
         for el in self.order:
             if self.tag(el) == 'actionBlock':
@@ -822,21 +1093,22 @@ class SFCConverter:
             if self.tag(el) != 'step':
                 continue
             step = self.steps[el.get('name')]
-            initial = el.get('initialStep') == 'true'
+            initial = _true(el.get('initialStep'))
             self.lines.append('  %sSTEP %s:' % ('INITIAL_' if initial else '', step))
             found = [a for b in blocks.get(id(el), []) for a in b.findall(self.ns('action'))]
             for a in found:
                 ref, inline = a.find(self.ns('reference')), a.find(self.ns('inline'))
                 if ref is not None and ref.get('name'):
                     name = ref.get('name')
-                    if name.upper() not in actions:
-                        body = self.action_body(name)
-                        if body is not None:
-                            actions[name.upper()] = (name, body)
+                    if inline is not None:
+                        self.warn('the code next to the action %s of step %s is not in the model'
+                                  % (name, step))
                 elif inline is not None:
                     name = '%s_INLINE%d' % (step.upper(), len(actions) + 1)
-                    actions[name] = (name, self.text_lines(inline))
+                    actions.append((name, self.inline_action(name, inline)))
                 else:
+                    if ref is None:
+                        self.warn('an action of step %s has neither a name nor code' % step)
                     continue
                 duration = time_to_st(a.get('duration'))
                 self.lines.append('    %s(%s%s);' % (name, a.get('qualifier') or 'N',
@@ -845,7 +1117,16 @@ class SFCConverter:
         for el in self.order:
             if self.tag(el) == 'transition':
                 self.transition(el)
-        for name, body in actions.values():
+        for el in self.order:
+            if self.tag(el) == 'block' and el.get('localId') not in self.generated:
+                self.warn('the block %s is in no condition: it is not in the model'
+                          % el.get('localId'))
+        # the parser reports the actions that no step and no other action uses
+        for a in self.pou.findall('%s/%s' % (self.ns('actions'), self.ns('action'))):
+            lines, temps = _action_lines(a, self.name, self.ns, self.network, self.warnings)
+            self.temps += temps
+            actions.append((a.get('name') or '__UNNAMED', lines))
+        for name, body in actions:
             self.lines.append('  ACTION %s:' % name)
             self.lines += body
             self.lines.append('  END_ACTION')
@@ -874,6 +1155,34 @@ class SFCConverter:
                 self.lines.append('  END_TRANSITION')
 
 
+def _action_lines(action, pou_name, ns, network, warnings):
+    """``(lines, temporaries)`` of the body of an ``<action>``."""
+    where = '%s, action %s' % (pou_name, action.get('name'))
+    tag, lang = _language(action, ns, where, warnings)
+    return _body_lines(tag, lang, action.get('name'), where, network, warnings)
+
+
+def _body_lines(tag, lang, name, where, network, warnings):
+    if tag in ('ST', None):
+        return [l for l in _code_text(lang, where, warnings).splitlines() if l.strip()], []
+    if tag in ('LD', 'FBD'):
+        return network(lang, name).convert()
+    warnings.append(A.Omitted('%s: %s bodies are not supported' % (where, tag)))
+    return [], []
+
+
+def _data_types_text(root, ns):
+    """The ``TYPE`` section with the data types of the project."""
+    lines = []
+    for t in root.iter(ns('dataType')):
+        if not t.get('name'):
+            continue
+        base = _type_to_st(t.find(ns('baseType')), ns)
+        init = _initial_value(t, ns, base)
+        lines.append('  %s : %s%s;' % (t.get('name'), base, '' if init is None else ' := %s' % init))
+    return ['TYPE\n%s\nEND_TYPE\n' % '\n'.join(lines)] if lines else []
+
+
 def _var_decl_lines(var_elem, ns):
     name = var_elem.get('name')
     vtype = _type_to_st(var_elem.find(ns('type')), ns)
@@ -882,7 +1191,7 @@ def _var_decl_lines(var_elem, ns):
     if addr:
         line += ' AT %s' % addr
     line += ' : %s' % vtype
-    init = _initial_value(var_elem, ns)
+    init = _initial_value(var_elem, ns, vtype)
     if init is not None:
         line += ' := %s' % init
     return line + ';', name, vtype
@@ -893,28 +1202,43 @@ def plcopen_to_st(path, ld_order='rung'):
     ``ld_order`` is the evaluation order of LD networks (see ``LD_ORDERS``)."""
     try:
         root = ET.parse(path).getroot()
-    except ET.ParseError as err:
+    except (ET.ParseError, LookupError) as err:         # LookupError: unknown encoding
         raise PLCopenError('%s: malformed XML (%s)' % (path, err))
     ns = _detect_ns(root)
     warnings = []
+    for data in root.iter(ns('data')):
+        for g in data.findall(ns('globalVars')):        # the lists of CODESYS
+            if g.find(ns('variable')) is not None:
+                warnings.append(A.Omitted('the global variables of %s, in an addData, are not in the '
+                                          'model' % (g.get('name') or 'a list')))
     pous = root.findall('.//' + ns('pou'))
+    for i, pou in enumerate(pous, 1):
+        if not pou.get('name'):
+            pou.set('name', '__UNNAMED_POU%d' % i)
+        for sec in pou.findall('%s/*' % ns('interface')):
+            for v in sec.findall(ns('variable')):
+                if not v.get('name'):
+                    warnings.append('%s: a variable without a name is not declared' % pou.get('name'))
+                    sec.remove(v)
     pou_kinds = {}
     members = {}                    # user POU name(upper) -> {variable(upper): type}
-    params = {}                     # user POU name(upper) -> (inputs, outputs), in order
+    # user POU name(upper) -> (inputs with VAR_IN_OUT, outputs, VAR_IN_OUT), in order
+    params = {}
     for pou in pous:
         rt = pou.find(ns('interface') + '/' + ns('returnType'))
         pou_kinds[pou.get('name').upper()] = (pou.get('pouType'),
-                                             _type_to_st(rt, ns) if rt is not None else None)
+                                             _type_name(_type_to_st(rt, ns))
+                                             if rt is not None else None)
         iface = pou.find(ns('interface'))
         members[pou.get('name').upper()] = {
-            v.get('name').upper(): _type_to_st(v.find(ns('type')), ns)
-            for v in (iface.iter(ns('variable')) if iface is not None else [])}
+            v.get('name').upper(): _type_name(_type_to_st(v.find(ns('type')), ns))
+            for v in (iface.findall('*/' + ns('variable')) if iface is not None else [])}
         params[pou.get('name').upper()] = tuple(
             [v.get('name').upper() for tag in tags
              for sec in (iface.findall(ns(tag)) if iface is not None else [])
              for v in sec.findall(ns('variable'))]
-            for tags in (('inputVars', 'inOutVars'), ('outputVars',)))
-    chunks = []
+            for tags in (('inputVars', 'inOutVars'), ('outputVars',), ('inOutVars',)))
+    chunks = _data_types_text(root, ns)
     for pou in pous:
         name = pou.get('name')
         ptype = pou.get('pouType')
@@ -932,39 +1256,42 @@ def plcopen_to_st(path, ld_order='rung'):
             for tag, st_kw in VAR_SECTIONS:
                 for sec in iface.findall(ns(tag)):
                     qual = ''
-                    if sec.get('constant') == 'true':
+                    if _true(sec.get('constant')):
                         qual = ' CONSTANT'
-                    elif sec.get('retain') == 'true':
+                    elif _true(sec.get('retain')):
                         qual = ' RETAIN'
                     lines = []
                     for v in sec.findall(ns('variable')):
                         line, vname, vtype = _var_decl_lines(v, ns)
                         lines.append(line)
-                        var_types[vname.upper()] = vtype
+                        var_types[vname.upper()] = _type_name(vtype)
                     sections.setdefault(st_kw + qual, []).extend(lines)
-        body = pou.find(ns('body'))
-        lang_elem = body[0] if body is not None and len(body) else None
-        lang = lang_elem.tag.split('}')[-1] if lang_elem is not None else 'ST'
-        body_lines = []
+
+        def network(elements, scope=''):
+            return LDConverter(name, elements, ns, var_types, pou_kinds, warnings, ld_order,
+                               members, params, scope)
+        lang, lang_elem = _language(pou, ns, name, warnings)
+        lang = lang or 'ST'
+        body_lines, temps = [], []
         if lang == 'ST':
-            body_lines = _text_of(lang_elem).splitlines()
+            body_lines = _code_text(lang_elem, name, warnings).splitlines()
         elif lang in ('LD', 'FBD', 'SFC'):
-            def network(elements):
-                return LDConverter(name, elements, ns, var_types, pou_kinds, warnings, ld_order,
-                                   members, params)
             conv = network(lang_elem) if lang != 'SFC' else SFCConverter(
                 pou, lang_elem, ns, network, warnings)
             body_lines, temps = conv.convert()
-            if temps:
-                seen = set()
-                tmp_lines = []
-                for tname, ttype in temps:
-                    if tname not in seen:
-                        seen.add(tname)
-                        tmp_lines.append('    %s : %s;' % (tname, ttype))
-                sections.setdefault('VAR', []).extend(tmp_lines)
         else:
             warnings.append(A.Omitted('%s: %s bodies are not supported' % (name, lang)))
+        _code_of_the_editor(pou, ns, warnings)
+        for action in (pou.findall('%s/%s' % (ns('actions'), ns('action'))) if lang != 'SFC' else []):
+            lines, more = _action_lines(action, name, ns, network, warnings)
+            body_lines += ['  ACTION %s:' % (action.get('name') or '__UNNAMED')] + lines + [
+                '  END_ACTION']
+            temps = temps + more
+        declared = {}
+        for tname, ttype in temps:
+            declared.setdefault(tname, '    %s : %s;' % (tname, ttype))
+        if declared:
+            sections.setdefault('VAR', []).extend(declared.values())
         for sec_kw, lines in sections.items():
             out.append('  ' + sec_kw)
             out.extend(lines)
@@ -982,8 +1309,8 @@ def _global_vars_text(parent, ns, indent):
     """VAR_GLOBAL sections of a configuration or of a resource."""
     lines = []
     for gv in parent.findall(ns('globalVars')):
-        qual = ' CONSTANT' if gv.get('constant') == 'true' else (
-            ' RETAIN' if gv.get('retain') == 'true' else '')
+        qual = ' CONSTANT' if _true(gv.get('constant')) else (
+            ' RETAIN' if _true(gv.get('retain')) else '')
         lines.append(indent + 'VAR_GLOBAL' + qual)
         for v in gv.findall(ns('variable')):
             lines.append(indent + _var_decl_lines(v, ns)[0])
@@ -998,11 +1325,15 @@ def _configuration_text(root, ns, warnings):
     def program(inst, task=None):
         # CODESYS leaves the type out: the instance is the program itself
         ptype = inst.get('typeName') or inst.get('name')
+        if not ptype:
+            warnings.append(A.Omitted('a program of the configuration has no name: it is not in '
+                                      'the model'))
+            return
         if ptype.upper() not in pous and '.' in ptype:
             warnings.append(A.Omitted('program %s belongs to a library: it is not in the model'
                                       % ptype))
             return
-        lines.append('    PROGRAM %s%s : %s;' % (inst.get('name'), ' WITH ' + task if task else '',
+        lines.append('    PROGRAM %s%s : %s;' % (inst.get('name') or ptype, ' WITH ' + task if task else '',
                                                 ptype))
     for conf in root.findall('.//' + ns('configuration')):
         lines.append('CONFIGURATION %s' % conf.get('name'))
@@ -1029,6 +1360,5 @@ def pou_languages(path):
     ns = _detect_ns(root)
     out = {}
     for pou in root.findall('.//' + ns('pou')):
-        body = pou.find(ns('body'))
-        out[pou.get('name')] = body[0].tag.split('}')[-1] if body is not None and len(body) else '?'
+        out[pou.get('name')] = _language(pou, ns)[0] or '?'
     return out
